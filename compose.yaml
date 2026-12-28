@@ -1,0 +1,64 @@
+name: mushroom
+
+services:
+  app:
+    container_name: mushroom-app
+    image: localhost/mushroom:latest
+    build:
+      context: .
+      dockerfile: Containerfile
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4890:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      MUSHROOM_DATA_DIR: /data
+      MUSHROOM_DIST_DIR: /app/dist
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    volumes:
+      - mushroom-data:/data
+
+  tailscale:
+    container_name: mushroom-tailscale
+    image: docker.io/tailscale/tailscale:stable
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      TS_HOSTNAME: mushroom
+      TS_AUTH_ONCE: "true"
+      TS_ACCEPT_DNS: "false"
+      TS_USERSPACE: "true"
+      TS_BOOT_TIMEOUT: 10m
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /var/run/tailscale/tailscaled.sock
+      TS_SERVE_CONFIG: /etc/tailscale/serve.json
+    healthcheck:
+      test: ["CMD", "tailscale", "status"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    volumes:
+      - mushroom-tailscale-state:/var/lib/tailscale
+      - ./tailscale/config:/etc/tailscale:ro,Z
+
+volumes:
+  mushroom-data:
+  mushroom-tailscale-state:
+
+x-pm3:
+  mushroom:
+    required_services: [app]
