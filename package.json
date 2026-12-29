@@ -9,7 +9,7 @@
     "build": "vite build",
     "start": "bun run src/server/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun test tests/simulation.test.ts"
+    "test": "bun test"
   },
   "devDependencies": {
     "@types/bun": "^1.2.10",

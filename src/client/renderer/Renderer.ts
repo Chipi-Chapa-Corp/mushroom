@@ -270,21 +270,27 @@ export class TerrariumRenderer {
     this.bloomRtB = createRenderTarget(this.gl, bw, bh, this.useHalfFloat);
   }
 
-  uploadWorldState(state: WorldState): void {
+  uploadWorldState(state: WorldState, opts?: { grids?: boolean; nodes?: boolean }): void {
     const gl = this.gl;
+    const uploadGrids = opts?.grids ?? true;
+    const uploadNodes = opts?.nodes ?? true;
 
     // 1. Dynamic hydrology + fertilizer + burrow + rootDepletion texture
-    const count = GRID_W * GRID_H;
-    const buf = this.dynamicUploadBuf;
-    for (let i = 0; i < count; i++) {
-      const off = i * 4;
-      buf[off] = Math.round(clamp(state.moisture[i]!, 0, 1) * 255);
-      buf[off + 1] = Math.round(clamp(state.fertilizer[i]!, 0, 1) * 255);
-      buf[off + 2] = Math.round(clamp(state.burrow[i]!, 0, 1) * 255);
-      buf[off + 3] = Math.round(clamp(state.rootDepletion[i]!, 0, 1) * 255);
+    if (uploadGrids) {
+      const count = GRID_W * GRID_H;
+      const buf = this.dynamicUploadBuf;
+      for (let i = 0; i < count; i++) {
+        const off = i * 4;
+        buf[off] = Math.round(clamp(state.moisture[i]!, 0, 1) * 255);
+        buf[off + 1] = Math.round(clamp(state.fertilizer[i]!, 0, 1) * 255);
+        buf[off + 2] = Math.round(clamp(state.burrow[i]!, 0, 1) * 255);
+        buf[off + 3] = Math.round(clamp(state.rootDepletion[i]!, 0, 1) * 255);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, this.dynamicTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GRID_W, GRID_H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
     }
-    gl.bindTexture(gl.TEXTURE_2D, this.dynamicTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GRID_W, GRID_H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+
+    if (!uploadNodes) return;
 
     // 2. Mycelium segment instances (draw decaying first, then alive so live cords layer crisply on top)
     const nodeById = new Map<number, (typeof state.nodes)[number]>();

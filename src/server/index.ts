@@ -3,6 +3,12 @@ import { extname, join, resolve } from 'node:path';
 import type { ServerWebSocket } from 'bun';
 import { computeWorldMetrics } from '../shared/metrics';
 import { serializeWorld, shakeMushroom, stepWorld } from '../shared/simulation';
+import {
+  formatSyncHeader,
+  WorldSyncTracker,
+  type WsClientMessage,
+  type WsServerMessage,
+} from '../shared/sync';
 import { loadOrCreateWorld, saveWorldAtomic } from './store';
 import { fetchCzechWeather } from './weather';
 
@@ -11,6 +17,12 @@ const DATA_DIR = resolve(process.env.MUSHROOM_DATA_DIR ?? join(process.cwd(), 'd
 const DIST_DIR = resolve(process.env.MUSHROOM_DIST_DIR ?? join(process.cwd(), 'dist'));
 const WEATHER_INTERVAL_MS = 10 * 60 * 1000;
 const SAVE_INTERVAL_MS = 30 * 1000;
+const IDLE_TRACKER_GRACE_MS = 15 * 1000;
+
+interface WsClientData {
+  resumeBootId: string | null;
+  resumeSeq: number | null;
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -26,11 +38,11 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 const { state, geology } = loadOrCreateWorld(DATA_DIR, Date.now());
-const clients = new Set<ServerWebSocket<unknown>>();
+const clients = new Set<ServerWebSocket<WsClientData>>();
+const syncTracker = new WorldSyncTracker();
+let lastHttpSyncMs = 0;
 
-function broadcastSnapshot(): void {
-  if (clients.size === 0) return;
-  const payload = JSON.stringify({ type: 'snapshot', state: serializeWorld(state) });
+function sendToAllClients(payload: string): void {
   for (const ws of clients) {
     try {
       ws.send(payload);
@@ -38,23 +50,63 @@ function broadcastSnapshot(): void {
       clients.delete(ws);
     }
   }
+}
+
+function broadcastUpdate(): void {
+  if (clients.size === 0) {
+    if (!syncTracker.isInitialized) return;
+    if (Date.now() - lastHttpSyncMs > IDLE_TRACKER_GRACE_MS) {
+      syncTracker.invalidate();
+      return;
+    }
+    if (!syncTracker.isSyncedTo(state)) {
+      syncTracker.advance(state);
+    }
+    return;
+  }
+  const { serialized } = syncTracker.advance(state);
+  sendToAllClients(serialized);
+}
+
+function ensureSyncedToCurrentState(): number {
+  if (syncTracker.isSyncedTo(state)) {
+    return syncTracker.seq;
+  }
+  if (clients.size > 0) {
+    broadcastUpdate();
+    return syncTracker.seq;
+  }
+  if (syncTracker.isInitialized) {
+    return syncTracker.advance(state).seq;
+  }
+  return syncTracker.resetBaseline(state);
 }
 
 function broadcastShake(): void {
   if (clients.size === 0) return;
-  const payload = JSON.stringify({ type: 'shake', count: state.mushroom.shakeCount });
-  for (const ws of clients) {
-    try {
-      ws.send(payload);
-    } catch {
-      clients.delete(ws);
-    }
+  const msg: WsServerMessage = { type: 'shake', count: state.mushroom.shakeCount };
+  sendToAllClients(JSON.stringify(msg));
+}
+
+function jsonResponse(req: Request, body: unknown, extraHeaders?: Record<string, string>): Response {
+  const json = JSON.stringify(body);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    Vary: 'Accept-Encoding',
+    ...extraHeaders,
+  };
+  const acceptEncoding = req.headers.get('accept-encoding');
+  if (acceptEncoding && acceptEncoding.includes('gzip') && json.length >= 1024) {
+    headers['Content-Encoding'] = 'gzip';
+    return new Response(Bun.gzipSync(Buffer.from(json)), { headers });
   }
+  return new Response(json, { headers });
 }
 
 async function syncWeather(): Promise<void> {
   state.weather = await fetchCzechWeather(state.weather);
-  broadcastSnapshot();
+  broadcastUpdate();
 }
 
 void syncWeather();
@@ -71,7 +123,7 @@ const simTimer = setInterval(() => {
 
   // Push faster when worms are actively moving so livestream looks fluid; otherwise every 2s
   if (state.worms.length > 0 || tickCount % 2 === 0) {
-    broadcastSnapshot();
+    broadcastUpdate();
   }
 }, 1000);
 
@@ -109,14 +161,18 @@ function serveStatic(pathname: string): Response {
   });
 }
 
-const server = Bun.serve({
+const server = Bun.serve<WsClientData>({
   port: PORT,
   hostname: '0.0.0.0',
   fetch(req, srv) {
     const url = new URL(req.url);
 
     if (url.pathname === '/ws') {
-      if (srv.upgrade(req)) return undefined;
+      const resumeBootId = url.searchParams.get('boot');
+      const seqParam = url.searchParams.get('seq');
+      const parsedSeq = seqParam !== null ? Number(seqParam) : NaN;
+      const resumeSeq = Number.isInteger(parsedSeq) && parsedSeq >= 0 ? parsedSeq : null;
+      if (srv.upgrade(req, { data: { resumeBootId, resumeSeq } })) return undefined;
       return new Response('WebSocket upgrade failed', { status: 400 });
     }
 
@@ -133,21 +189,21 @@ const server = Bun.serve({
     }
 
     if (url.pathname === '/api/state') {
-      return Response.json(serializeWorld(state), {
-        headers: { 'Cache-Control': 'no-store' },
+      const seq = ensureSyncedToCurrentState();
+      lastHttpSyncMs = Date.now();
+      return jsonResponse(req, serializeWorld(state), {
+        'X-Mushroom-Sync': formatSyncHeader(syncTracker.bootId, seq),
       });
     }
 
     if (url.pathname === '/api/metrics') {
-      return Response.json(computeWorldMetrics(state, geology, Date.now()), {
-        headers: { 'Cache-Control': 'no-store' },
-      });
+      return jsonResponse(req, computeWorldMetrics(state, geology, Date.now()));
     }
 
     if (url.pathname === '/api/shake' && req.method === 'POST') {
       const detached = shakeMushroom(state, Date.now());
       broadcastShake();
-      broadcastSnapshot();
+      broadcastUpdate();
       return Response.json({
         ok: true,
         detachedCount: detached.length,
@@ -159,15 +215,40 @@ const server = Bun.serve({
     return serveStatic(url.pathname);
   },
   websocket: {
+    perMessageDeflate: true,
     open(ws) {
+      const { resumeBootId, resumeSeq } = ws.data;
+      ensureSyncedToCurrentState();
       clients.add(ws);
-      ws.send(JSON.stringify({ type: 'snapshot', state: serializeWorld(state) }));
+
+      if (resumeBootId === syncTracker.bootId && resumeSeq !== null) {
+        const missed = syncTracker.getDeltasSince(resumeSeq);
+        if (missed !== null) {
+          for (let i = 0; i < missed.length; i++) {
+            ws.send(missed[i]!);
+          }
+          return;
+        }
+      }
+
+      ws.send(syncTracker.captureSnapshotMessage(state).serialized);
     },
     close(ws) {
       clients.delete(ws);
+      if (clients.size === 0) {
+        lastHttpSyncMs = Date.now();
+      }
     },
-    message() {
-      // Read-only livestream socket
+    message(ws, message) {
+      try {
+        const parsed = JSON.parse(String(message)) as WsClientMessage;
+        if (parsed.type === 'resync') {
+          ensureSyncedToCurrentState();
+          ws.send(syncTracker.captureSnapshotMessage(state).serialized);
+        }
+      } catch {
+        // Ignore malformed client frame
+      }
     },
   },
 });

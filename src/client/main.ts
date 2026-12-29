@@ -18,6 +18,12 @@ import {
   stepWorld,
 } from '../shared/simulation';
 import {
+  applyWorldDelta,
+  parseSyncHeader,
+  type WsClientMessage,
+  type WsServerMessage,
+} from '../shared/sync';
+import {
   SoilMaterial,
   WORLD_DEPTH_MM,
   WORLD_HALF_WIDTH_MM,
@@ -74,11 +80,18 @@ function parsePreviewConfig(): PreviewConfig {
   };
 }
 
-async function fetchLiveState(): Promise<SerializedWorldState | null> {
+interface LiveStateFetch {
+  state: SerializedWorldState;
+  sync: { bootId: string; seq: number } | null;
+}
+
+async function fetchLiveState(): Promise<LiveStateFetch | null> {
   try {
     const res = await fetch('/api/state', { cache: 'no-store' });
     if (!res.ok) return null;
-    return (await res.json()) as SerializedWorldState;
+    const sync = parseSyncHeader(res.headers.get('x-mushroom-sync'));
+    const state = (await res.json()) as SerializedWorldState;
+    return { state, sync };
   } catch {
     return null;
   }
@@ -131,6 +144,7 @@ async function bootstrap(): Promise<void> {
 
   let state: WorldState;
   let geology: GeologyProfile;
+  let syncCursor: { bootId: string; seq: number } | null = null;
 
   if (preview.enabled) {
     const baseMs = preview.timeOverrideMs ?? Date.now();
@@ -172,8 +186,9 @@ async function bootstrap(): Promise<void> {
   } else {
     const remote = await fetchLiveState();
     if (remote) {
-      state = deserializeWorld(remote);
+      state = deserializeWorld(remote.state);
       geology = generateGeology(state.seed);
+      syncCursor = remote.sync;
     } else {
       const created = createInitialWorld(DEFAULT_WORLD_SEED, Date.now());
       state = created.state;
@@ -551,18 +566,35 @@ async function bootstrap(): Promise<void> {
   const connectWs = (): void => {
     if (preview.enabled) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+    const qs = syncCursor
+      ? `?boot=${encodeURIComponent(syncCursor.bootId)}&seq=${syncCursor.seq}`
+      : '';
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws${qs}`);
     ws.addEventListener('open', () => {
       wsConnected = true;
     });
     ws.addEventListener('message', (ev) => {
       try {
-        const msg = JSON.parse(String(ev.data)) as
-          | { type: 'snapshot'; state: SerializedWorldState }
-          | { type: 'shake'; count: number };
+        const msg = JSON.parse(String(ev.data)) as WsServerMessage;
         if (msg.type === 'snapshot') {
           state = deserializeWorld(msg.state);
+          syncCursor = { bootId: msg.bootId, seq: msg.seq };
           renderer.uploadWorldState(state);
+        } else if (msg.type === 'delta') {
+          if (
+            !syncCursor ||
+            syncCursor.bootId !== msg.bootId ||
+            syncCursor.seq !== msg.prevSeq
+          ) {
+            const resync: WsClientMessage = { type: 'resync' };
+            ws.send(JSON.stringify(resync));
+            return;
+          }
+          const { gridsChanged, nodesChanged } = applyWorldDelta(state, msg.delta);
+          syncCursor = { bootId: msg.bootId, seq: msg.seq };
+          if (gridsChanged || nodesChanged) {
+            renderer.uploadWorldState(state, { grids: gridsChanged, nodes: nodesChanged });
+          }
         } else if (msg.type === 'shake') {
           // Subtle sympathetic wobble if another viewer shakes the livestream mushroom!
           if (Math.abs(wobbleVel) < 0.4) {
@@ -620,6 +652,7 @@ async function bootstrap(): Promise<void> {
       localSimAcc += dt;
       if (localSimAcc >= 1.0) {
         stepWorld(state, geology, localSimAcc, Date.now());
+        syncCursor = null;
         renderer.uploadWorldState(state);
         localSimAcc = 0;
       }
@@ -628,7 +661,6 @@ async function bootstrap(): Promise<void> {
       for (let i = 0; i < state.worms.length; i++) {
         state.worms[i]!.phase += dt * 3.8;
       }
-      renderer.uploadWorldState(state);
     }
 
     const realNowMs = preview.timeOverrideMs ?? Date.now();
