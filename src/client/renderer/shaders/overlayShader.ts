@@ -121,6 +121,7 @@ uniform vec2 uViewSizeMm;
 out vec2 vLocal;
 out float vAlpha;
 out float vKind;
+out float vTone;
 
 void main() {
   vec2 p0 = aPos.xy;
@@ -137,6 +138,9 @@ void main() {
     vec2 perp = vec2(-dir.y, dir.x);
     float along = (aCorner.y * 0.5 + 0.5) * len;
     worldMm = p0 + dir * along + perp * (aCorner.x * r);
+  } else if (kind > 2.5) {
+    // Falling subterranean soil/sand crumb
+    worldMm = p0 + aCorner * r;
   } else {
     // Spherical water droplet or splash bead (slightly teardrop-elongated along velocity!)
     vec2 vel = p1 - p0;
@@ -155,6 +159,7 @@ void main() {
   vLocal = aCorner;
   vAlpha = aMeta.y;
   vKind = kind;
+  vTone = aMeta.w;
 }
 `;
 
@@ -164,12 +169,28 @@ precision highp float;
 in vec2 vLocal;
 in float vAlpha;
 in float vKind;
+in float vTone;
 
 out vec4 fragColor;
 
 uniform float uDaylight;
 
 void main() {
+  if (vKind > 2.5) {
+    // Granular soil / sand / clay crumb
+    float d = length(vLocal);
+    if (d > 1.0) discard;
+    float edge = 1.0 - smoothstep(0.55, 1.0, d);
+    vec3 cHumus = vec3(0.09, 0.062, 0.040);
+    vec3 cLoam = vec3(0.22, 0.145, 0.090);
+    vec3 cSand = vec3(0.46, 0.36, 0.22);
+    vec3 cClay = vec3(0.32, 0.175, 0.10);
+    vec3 base = vTone < 0.2 ? cHumus : vTone < 0.5 ? cLoam : vTone < 0.82 ? cSand : cClay;
+    float lit = 0.72 + 0.35 * (-vLocal.y);
+    fragColor = vec4(base * lit * mix(0.60, 1.0, uDaylight), edge * vAlpha);
+    return;
+  }
+
   vec3 tint = mix(vec3(0.68, 0.78, 0.94), vec3(0.92, 0.96, 1.0), uDaylight);
 
   if (vKind < 0.5) {

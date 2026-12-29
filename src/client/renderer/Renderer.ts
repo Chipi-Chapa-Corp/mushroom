@@ -50,6 +50,12 @@ export interface WobbleVisual {
   squash: number;
 }
 
+export interface CursorVisual {
+  worldX: number;
+  worldY: number;
+  active: boolean;
+}
+
 export class TerrariumRenderer {
   private readonly gl: WebGL2RenderingContext;
   private readonly useHalfFloat: boolean;
@@ -401,6 +407,7 @@ export class TerrariumRenderer {
     grass: MeadowGrass,
     particles: WeatherParticleSystem,
     wobble: WobbleVisual,
+    cursor: CursorVisual,
     timeSec: number,
   ): void {
     const gl = this.gl;
@@ -472,6 +479,8 @@ export class TerrariumRenderer {
     gl.uniform1f(gl.getUniformLocation(this.sceneProg, 'uCloudCover'), state.weather.cloudCover);
     gl.uniform1f(gl.getUniformLocation(this.sceneProg, 'uRainIntensity'), state.weather.raining ? state.weather.rainIntensityMmH : 0);
     gl.uniform1f(gl.getUniformLocation(this.sceneProg, 'uWindSpeed'), state.weather.windSpeedMs);
+    gl.uniform2f(gl.getUniformLocation(this.sceneProg, 'uCursorWorldMm'), cursor.worldX, cursor.worldY);
+    gl.uniform1f(gl.getUniformLocation(this.sceneProg, 'uCursorActive'), cursor.active ? 1 : 0);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -557,11 +566,11 @@ export class TerrariumRenderer {
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.wormCount);
     }
 
-    // ===== PASS 6: FOREGROUND GRASS + RAIN + FALLING DROPLETS =====
+    // ===== PASS 6: FOREGROUND GRASS + RAIN + FALLING DROPLETS + SOIL CRUMBS =====
     if (aboveGroundVisible) {
       this.drawGrassLayer(grass, 1, camera, day, twi, [keyR, keyG, keyB], state.weather.raining ? state.weather.rainIntensityMmH : 0);
-      this.drawWeatherParticles(particles, camera, day);
     }
+    this.drawWeatherParticles(particles, camera, day, aboveGroundVisible);
 
     // ===== PASS 7: BLOOM + FILMIC ACES COMPOSITE -> SCREEN =====
     gl.disable(gl.BLEND);
@@ -651,51 +660,69 @@ export class TerrariumRenderer {
     particles: WeatherParticleSystem,
     camera: CameraView,
     day: number,
+    includeSurface: boolean,
   ): void {
     const gl = this.gl;
     let count = 0;
 
-    for (let i = 0; i < particles.rainDrops.length && count < MAX_WEATHER_PARTICLES; i++) {
-      const r = particles.rainDrops[i]!;
-      const spd = Math.hypot(r.vx, r.vy) || 1;
-      const off = count * 8;
-      this.weatherData[off] = r.x;
-      this.weatherData[off + 1] = r.y;
-      this.weatherData[off + 2] = r.x - (r.vx / spd) * r.length;
-      this.weatherData[off + 3] = r.y - (r.vy / spd) * r.length;
-      this.weatherData[off + 4] = 0.42 + r.depth * 0.35;
-      this.weatherData[off + 5] = r.alpha;
-      this.weatherData[off + 6] = 0;
-      this.weatherData[off + 7] = 0;
-      count++;
+    if (includeSurface) {
+      for (let i = 0; i < particles.rainDrops.length && count < MAX_WEATHER_PARTICLES; i++) {
+        const r = particles.rainDrops[i]!;
+        const spd = Math.hypot(r.vx, r.vy) || 1;
+        const off = count * 8;
+        this.weatherData[off] = r.x;
+        this.weatherData[off + 1] = r.y;
+        this.weatherData[off + 2] = r.x - (r.vx / spd) * r.length;
+        this.weatherData[off + 3] = r.y - (r.vy / spd) * r.length;
+        this.weatherData[off + 4] = 0.42 + r.depth * 0.35;
+        this.weatherData[off + 5] = r.alpha;
+        this.weatherData[off + 6] = 0;
+        this.weatherData[off + 7] = 0;
+        count++;
+      }
+
+      for (let i = 0; i < particles.fallingDroplets.length && count < MAX_WEATHER_PARTICLES; i++) {
+        const d = particles.fallingDroplets[i]!;
+        const off = count * 8;
+        this.weatherData[off] = d.x;
+        this.weatherData[off + 1] = d.y;
+        this.weatherData[off + 2] = d.x + d.vx * 0.04;
+        this.weatherData[off + 3] = d.y + d.vy * 0.04;
+        this.weatherData[off + 4] = d.radius;
+        this.weatherData[off + 5] = d.alpha;
+        this.weatherData[off + 6] = 1;
+        this.weatherData[off + 7] = 0;
+        count++;
+      }
+
+      for (let i = 0; i < particles.splashes.length && count < MAX_WEATHER_PARTICLES; i++) {
+        const s = particles.splashes[i]!;
+        const fade = 1 - s.life / s.maxLife;
+        const off = count * 8;
+        this.weatherData[off] = s.x;
+        this.weatherData[off + 1] = s.y;
+        this.weatherData[off + 2] = s.x + s.vx * 0.02;
+        this.weatherData[off + 3] = s.y + s.vy * 0.02;
+        this.weatherData[off + 4] = s.radius;
+        this.weatherData[off + 5] = fade * 0.72;
+        this.weatherData[off + 6] = 2;
+        this.weatherData[off + 7] = 0;
+        count++;
+      }
     }
 
-    for (let i = 0; i < particles.fallingDroplets.length && count < MAX_WEATHER_PARTICLES; i++) {
-      const d = particles.fallingDroplets[i]!;
+    for (let i = 0; i < particles.soilCrumbs.length && count < MAX_WEATHER_PARTICLES; i++) {
+      const c = particles.soilCrumbs[i]!;
+      const fade = 1 - c.life / c.maxLife;
       const off = count * 8;
-      this.weatherData[off] = d.x;
-      this.weatherData[off + 1] = d.y;
-      this.weatherData[off + 2] = d.x + d.vx * 0.04;
-      this.weatherData[off + 3] = d.y + d.vy * 0.04;
-      this.weatherData[off + 4] = d.radius;
-      this.weatherData[off + 5] = d.alpha;
-      this.weatherData[off + 6] = 1;
-      this.weatherData[off + 7] = 0;
-      count++;
-    }
-
-    for (let i = 0; i < particles.splashes.length && count < MAX_WEATHER_PARTICLES; i++) {
-      const s = particles.splashes[i]!;
-      const fade = 1 - s.life / s.maxLife;
-      const off = count * 8;
-      this.weatherData[off] = s.x;
-      this.weatherData[off + 1] = s.y;
-      this.weatherData[off + 2] = s.x + s.vx * 0.02;
-      this.weatherData[off + 3] = s.y + s.vy * 0.02;
-      this.weatherData[off + 4] = s.radius;
-      this.weatherData[off + 5] = fade * 0.72;
-      this.weatherData[off + 6] = 2;
-      this.weatherData[off + 7] = 0;
+      this.weatherData[off] = c.x;
+      this.weatherData[off + 1] = c.y;
+      this.weatherData[off + 2] = c.x;
+      this.weatherData[off + 3] = c.y;
+      this.weatherData[off + 4] = c.radius;
+      this.weatherData[off + 5] = fade * 0.9;
+      this.weatherData[off + 6] = 3;
+      this.weatherData[off + 7] = c.tone;
       count++;
     }
 

@@ -26,6 +26,8 @@ uniform float uTwilight;
 uniform float uCloudCover;
 uniform float uRainIntensity;
 uniform float uWindSpeed;
+uniform vec2 uCursorWorldMm;
+uniform float uCursorActive;
 
 const float WORLD_W = 640.0;
 const float WORLD_HALF_W = 320.0;
@@ -485,6 +487,15 @@ vec3 renderSoil(vec2 worldMm, float surfY) {
   // Keep nighttime soil realistically dimmer & moodier while still clearly legible for root-watching!
   float diurnalSoil = mix(0.56, 1.0, uDaylight);
   soilCol *= topLipAo * depthShade * diurnalSoil;
+
+  // Subtle glass-wall observation highlight near cursor when inspecting underground soil & rocks
+  if (uCursorActive > 0.5 && uCursorWorldMm.y > surfY - 12.0) {
+    float cDist = length(worldMm - uCursorWorldMm);
+    float spot = exp(-cDist * cDist / (54.0 * 54.0));
+    vec3 cursorDir = normalize(vec3((uCursorWorldMm - worldMm) * 0.045, 0.85));
+    float relief = clamp(dot(soilN, cursorDir), 0.0, 1.0);
+    soilCol += soilCol * spot * (0.20 + 0.24 * relief) + vec3(0.10, 0.09, 0.075) * spot * wetDark * 0.14;
+  }
 
   float wallDist = 1.0 - smoothstep(WORLD_HALF_W - 26.0, WORLD_HALF_W, abs(worldMm.x));
   soilCol *= mix(0.76, 1.0, wallDist);

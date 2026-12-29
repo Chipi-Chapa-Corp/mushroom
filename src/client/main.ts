@@ -1,6 +1,12 @@
 import './styles.css';
 import { computePragueAstronomy } from '../shared/astronomy';
-import { generateGeology, sampleSurfaceY, type GeologyProfile } from '../shared/geology';
+import {
+  generateGeology,
+  queryRockCollision,
+  sampleSurfaceY,
+  worldToGrid,
+  type GeologyProfile,
+} from '../shared/geology';
 import { computeWorldMetrics } from '../shared/metrics';
 import { clamp } from '../shared/noise';
 import {
@@ -12,11 +18,13 @@ import {
   stepWorld,
 } from '../shared/simulation';
 import {
+  SoilMaterial,
   WORLD_DEPTH_MM,
   WORLD_WIDTH_MM,
   type SerializedWorldState,
   type WorldState,
 } from '../shared/types';
+import { TerrariumAudio } from './audio';
 import { WeatherParticleSystem } from './droplets';
 import { MeadowGrass } from './grass';
 import { InfoPanel } from './infoPanel';
@@ -77,11 +85,34 @@ async function fetchLiveState(): Promise<SerializedWorldState | null> {
 
 async function bootstrap(): Promise<void> {
   const canvas = document.getElementById('terrarium') as HTMLCanvasElement;
+  const soundBtn = document.getElementById('sound-btn') as HTMLButtonElement;
   const infoBtn = document.getElementById('info-btn') as HTMLButtonElement;
   const infoBackdrop = document.getElementById('info-backdrop') as HTMLDivElement;
   const infoPanelEl = document.getElementById('info-panel') as HTMLElement;
 
   const infoPanel = new InfoPanel(infoBtn, infoBackdrop, infoPanelEl);
+  const audio = new TerrariumAudio();
+
+  const updateSoundBtn = (): void => {
+    soundBtn.classList.toggle('muted', audio.isMuted());
+    soundBtn.classList.toggle('active', audio.isUnlocked() && !audio.isMuted());
+    soundBtn.textContent = audio.isMuted() ? 'muted' : 'sound';
+  };
+  soundBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    audio.toggleMute();
+    updateSoundBtn();
+  });
+
+  const unlockAudioOnce = (): void => {
+    if (!audio.isUnlocked() && !audio.isMuted()) {
+      audio.unlock();
+      updateSoundBtn();
+    }
+  };
+  window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
+  window.addEventListener('wheel', unlockAudioOnce, { passive: true });
+  window.addEventListener('keydown', unlockAudioOnce, { passive: true });
   const preview = parsePreviewConfig();
 
   let state: WorldState;
@@ -246,6 +277,7 @@ async function bootstrap(): Promise<void> {
     wobbleSquashVel -= 0.85;
 
     const detached = shakeMushroom(state, Date.now());
+    audio.playMushroomShake(detached.length);
     if (detached.length > 0) {
       particles.spawnShakenDroplets(detached, state.mushroom, impulseDir);
     }
@@ -255,6 +287,45 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  const disturbUndergroundAt = (worldX: number, worldY: number, isClick: boolean): void => {
+    const surf = sampleSurfaceY(worldX, geology.seed);
+    if (worldY <= surf + 2) return;
+
+    const rockHit = queryRockCollision(geology, worldX, worldY, 0);
+    if (rockHit.hit) {
+      if (isClick) audio.playSoilTap(true, 0.85);
+      return;
+    }
+
+    const cell = worldToGrid(worldX, worldY);
+    if (cell) {
+      const mat = geology.materials[cell.idx] as SoilMaterial;
+      if (isClick) {
+        particles.spawnSoilCrumbs(worldX, worldY, mat, 9, 1.3);
+        audio.playSoilTap(false, 0.75);
+      } else {
+        particles.spawnSoilCrumbs(worldX, worldY, mat, 2, 0.75);
+        audio.playSoilTap(false, 0.32);
+      }
+    }
+
+    // Startle nearby earthworms on glass vibration!
+    for (let i = 0; i < state.worms.length; i++) {
+      const w = state.worms[i]!;
+      const head = w.points[0]!;
+      const dx = head.x - worldX;
+      const dy = head.y - worldY;
+      const d = Math.hypot(dx, dy);
+      if (d < (isClick ? 75 : 42)) {
+        w.heading = Math.atan2(dy, dx);
+        w.phase += isClick ? 1.8 : 0.45;
+        w.speedMmPerSec = Math.min(4.6, w.speedMmPerSec + (isClick ? 1.4 : 0.35));
+      }
+    }
+  };
+
+  let crumbMoveAcc = 0;
+
   canvas.addEventListener('pointermove', (e) => {
     const pos = screenToWorldMm(e.clientX, e.clientY);
     const now = performance.now();
@@ -262,6 +333,12 @@ async function bootstrap(): Promise<void> {
     if (cursorActive) {
       cursorVelX = (pos.x - cursorWorldX) / dt;
       cursorVelY = (pos.y - cursorWorldY) / dt;
+      const moveDist = Math.hypot(pos.x - cursorWorldX, pos.y - cursorWorldY);
+      crumbMoveAcc += moveDist;
+      if (crumbMoveAcc > 14 && !infoPanel.isOpen()) {
+        crumbMoveAcc = 0;
+        disturbUndergroundAt(pos.x, pos.y, false);
+      }
     }
     cursorWorldX = pos.x;
     cursorWorldY = pos.y;
@@ -295,16 +372,24 @@ async function bootstrap(): Promise<void> {
       touchMoved = false;
     }
     const pos = screenToWorldMm(e.clientX, e.clientY);
-    if (e.pointerType !== 'touch' && hitTestMushroom(pos.x, pos.y)) {
-      triggerMushroomShake(pos.x);
+    if (e.pointerType !== 'touch') {
+      if (hitTestMushroom(pos.x, pos.y)) {
+        triggerMushroomShake(pos.x);
+      } else {
+        disturbUndergroundAt(pos.x, pos.y, true);
+      }
     }
   });
 
   canvas.addEventListener('pointerup', (e) => {
     if (e.pointerType === 'touch') {
       const pos = screenToWorldMm(e.clientX, e.clientY);
-      if (!touchMoved && hitTestMushroom(pos.x, pos.y)) {
-        triggerMushroomShake(pos.x);
+      if (!touchMoved) {
+        if (hitTestMushroom(pos.x, pos.y)) {
+          triggerMushroomShake(pos.x);
+        } else {
+          disturbUndergroundAt(pos.x, pos.y, true);
+        }
       }
       touchDragging = false;
     }
@@ -396,9 +481,10 @@ async function bootstrap(): Promise<void> {
     const astro = computePragueAstronomy(realNowMs);
     const timeSec = nowPerfMs / 1000;
 
-    // Update interactive grass & weather particles
+    // Update interactive grass, weather particles, and procedural nature audio
     const rainRate = state.weather.raining ? state.weather.rainIntensityMmH : 0;
-    grass.update(
+    const isCursorLive = cursorActive && !infoPanel.isOpen();
+    const grassRes = grass.update(
       dt,
       timeSec,
       state.weather.windSpeedMs,
@@ -407,19 +493,58 @@ async function bootstrap(): Promise<void> {
       cursorWorldY,
       cursorVelX,
       cursorVelY,
-      cursorActive && !infoPanel.isOpen(),
+      isCursorLive,
     );
 
+    if ((state.weather.raining || state.weather.humidity > 0.72) && grassRes.disturbedTips.length > 0) {
+      for (const tip of grassRes.disturbedTips) {
+        particles.spawnGrassDewFlick(tip.x, tip.y, tip.vx, tip.vy);
+      }
+    }
+
+    const camTopMm = cam.centerYMm - cam.viewHeightMm * 0.5;
+    const camBotMm = cam.centerYMm + cam.viewHeightMm * 0.5;
     particles.update(
       dt,
       state.weather.raining,
       rainRate,
       state.weather.windSpeedMs,
-      cam.centerYMm - cam.viewHeightMm * 0.5,
-      cam.centerYMm + cam.viewHeightMm * 0.5,
+      camTopMm,
+      camBotMm,
+      cursorWorldX,
+      cursorWorldY,
+      isCursorLive,
+      (impact) => audio.playDropletSplash(impact),
     );
 
-    renderer.render(state, astro, cam, grass, particles, { angle: wobbleAngle, squash: wobbleSquash }, timeSec);
+    const depthSubmerge = clamp((camTopMm + 110) / 260, 0, 1);
+    const wormVisible = state.worms.some((w) => {
+      const head = w.points[0]!;
+      return head.y >= camTopMm - 40 && head.y <= camBotMm + 40;
+    });
+    audio.update(
+      dt,
+      {
+        depthSubmerge,
+        rainIntensity: rainRate,
+        windSpeed: state.weather.windSpeedMs,
+        daylight: astro.daylight,
+        grassRustle: grassRes.rustleEnergy,
+        wormActivity: wormVisible ? 1 : 0,
+      },
+      timeSec,
+    );
+
+    renderer.render(
+      state,
+      astro,
+      cam,
+      grass,
+      particles,
+      { angle: wobbleAngle, squash: wobbleSquash },
+      { worldX: cursorWorldX, worldY: cursorWorldY, active: isCursorLive },
+      timeSec,
+    );
 
     if (infoPanel.isOpen() && nowPerfMs - lastInfoRenderMs > 400) {
       lastInfoRenderMs = nowPerfMs;

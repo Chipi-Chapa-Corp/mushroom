@@ -26,11 +26,17 @@ body {
   display: block;
 }
 
-#info-btn {
+#corner-controls {
   position: fixed;
   right: 14px;
   bottom: 14px;
   z-index: 20;
+  display: flex;
+  gap: 6px;
+}
+
+#info-btn,
+#sound-btn {
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(12, 14, 15, 0.34);
   color: rgba(238, 234, 224, 0.56);
@@ -48,11 +54,18 @@ body {
 }
 
 #info-btn:hover,
-#info-btn.active {
+#info-btn.active,
+#sound-btn:hover,
+#sound-btn.active {
   opacity: 1;
   color: rgba(248, 245, 236, 0.96);
   background: rgba(16, 19, 20, 0.72);
   border-color: rgba(255, 255, 255, 0.28);
+}
+
+#sound-btn.muted {
+  opacity: 0.32;
+  text-decoration: line-through;
 }
 
 #info-backdrop {

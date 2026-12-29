@@ -1,6 +1,7 @@
 import { sampleSurfaceY } from '../shared/geology';
 import { clamp } from '../shared/noise';
 import {
+  SoilMaterial,
   WORLD_HALF_WIDTH_MM,
   WORLD_WIDTH_MM,
   type CapDroplet,
@@ -37,10 +38,22 @@ export interface SplashParticle {
   radius: number;
 }
 
+export interface SoilCrumb {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  tone: number; // 0 = humus, 0.33 = loam, 0.66 = sand, 1.0 = clay
+}
+
 export class WeatherParticleSystem {
   readonly fallingDroplets: FallingDroplet[] = [];
   readonly rainDrops: RainDrop[] = [];
   readonly splashes: SplashParticle[] = [];
+  readonly soilCrumbs: SoilCrumb[] = [];
   private readonly seed: number;
 
   constructor(seed: number) {
@@ -76,6 +89,47 @@ export class WeatherParticleSystem {
     }
   }
 
+  spawnGrassDewFlick(x: number, y: number, vx: number, vy: number): void {
+    if (this.splashes.length > 180) return;
+    this.splashes.push({
+      x,
+      y,
+      vx,
+      vy,
+      life: 0,
+      maxLife: 0.35 + Math.random() * 0.25,
+      radius: 0.65 + Math.random() * 0.7,
+    });
+  }
+
+  spawnSoilCrumbs(x: number, y: number, mat: SoilMaterial, count: number, burstSpeed = 1): void {
+    if (mat === SoilMaterial.Air || mat === SoilMaterial.Granite || mat === SoilMaterial.Sandstone) {
+      return;
+    }
+    const tone =
+      mat === SoilMaterial.Humus
+        ? 0.0
+        : mat === SoilMaterial.Loam
+          ? 0.33
+          : mat === SoilMaterial.Sand
+            ? 0.66
+            : 1.0;
+
+    for (let i = 0; i < count; i++) {
+      if (this.soilCrumbs.length >= 160) break;
+      this.soilCrumbs.push({
+        x: x + (Math.random() - 0.5) * 8,
+        y: y + (Math.random() - 0.5) * 6,
+        vx: (Math.random() - 0.5) * 28 * burstSpeed,
+        vy: (-8 + Math.random() * 22) * burstSpeed,
+        radius: 0.55 + Math.random() * 1.05,
+        life: 0,
+        maxLife: 0.55 + Math.random() * 0.65,
+        tone,
+      });
+    }
+  }
+
   update(
     dt: number,
     raining: boolean,
@@ -83,11 +137,15 @@ export class WeatherParticleSystem {
     windSpeedMs: number,
     cameraTopMm: number,
     cameraBottomMm: number,
+    cursorWorldX: number,
+    cursorWorldY: number,
+    cursorActive: boolean,
+    onDropletImpact?: (intensity: number) => void,
   ): void {
     const stepDt = Math.min(dt, 0.04);
-    const gravity = 420; // mm/s^2 scaled for crisp macro visual feel
+    const gravity = 420;
 
-    // Update shaken falling mushroom droplets
+    // 1. Update shaken falling mushroom droplets
     for (let i = this.fallingDroplets.length - 1; i >= 0; i--) {
       const p = this.fallingDroplets[i]!;
       p.life += stepDt;
@@ -99,13 +157,14 @@ export class WeatherParticleSystem {
       const surfY = sampleSurfaceY(clamp(p.x, -WORLD_HALF_WIDTH_MM, WORLD_HALF_WIDTH_MM), this.seed);
       if (p.y >= surfY) {
         this.spawnSplash(p.x, surfY, 4, p.radius * 0.85);
+        onDropletImpact?.(clamp(p.radius / 2.2, 0.25, 1));
         this.fallingDroplets.splice(i, 1);
       } else if (p.life > 3.5) {
         this.fallingDroplets.splice(i, 1);
       }
     }
 
-    // Update Czech rain streaks (only visible above ground)
+    // 2. Update Czech rain streaks (with realistic cursor deflection / splash!)
     const targetRain =
       raining && cameraTopMm < 30
         ? Math.round(clamp(45 + rainIntensityMmH * 55, 45, 280))
@@ -129,6 +188,22 @@ export class WeatherParticleSystem {
       const r = this.rainDrops[i]!;
       r.x += r.vx * stepDt;
       r.y += r.vy * stepDt;
+
+      // Cursor acts like a hand/fingertip in the rain: nearby drops scatter & splash off!
+      if (cursorActive && cursorWorldY < 10) {
+        const dx = r.x - cursorWorldX;
+        const dy = r.y - cursorWorldY;
+        const d = Math.hypot(dx, dy);
+        if (d < 13 && r.depth > 0.55) {
+          this.spawnSplash(r.x, r.y, 2, 0.7);
+          r.x = -WORLD_HALF_WIDTH_MM - 90 + Math.random() * (WORLD_WIDTH_MM + 180);
+          r.y = Math.min(cameraTopMm, -210) - Math.random() * 30;
+          continue;
+        } else if (d < 34) {
+          r.vx += (dx / Math.max(4, d)) * 180 * stepDt;
+        }
+      }
+
       const clampedX = clamp(r.x, -WORLD_HALF_WIDTH_MM, WORLD_HALF_WIDTH_MM);
       const surfY = sampleSurfaceY(clampedX, this.seed);
       if (r.y >= surfY) {
@@ -145,7 +220,7 @@ export class WeatherParticleSystem {
       }
     }
 
-    // Update tiny water splash crowns on soil & grass
+    // 3. Update water splashes & grass dew mist
     for (let i = this.splashes.length - 1; i >= 0; i--) {
       const s = this.splashes[i]!;
       s.life += stepDt;
@@ -156,10 +231,23 @@ export class WeatherParticleSystem {
         this.splashes.splice(i, 1);
       }
     }
+
+    // 4. Update falling loose subterranean soil/sand crumbs dislodged by cursor
+    for (let i = this.soilCrumbs.length - 1; i >= 0; i--) {
+      const c = this.soilCrumbs[i]!;
+      c.life += stepDt;
+      c.vy += 195 * stepDt;
+      c.vx *= 1 - stepDt * 2.4;
+      c.x += c.vx * stepDt;
+      c.y += c.vy * stepDt;
+      if (c.life >= c.maxLife) {
+        this.soilCrumbs.splice(i, 1);
+      }
+    }
   }
 
   private spawnSplash(x: number, y: number, count: number, radius: number): void {
-    if (this.splashes.length > 140) return;
+    if (this.splashes.length > 180) return;
     for (let i = 0; i < count; i++) {
       const ang = -Math.PI * (0.18 + Math.random() * 0.64);
       const spd = 22 + Math.random() * 48;

@@ -18,13 +18,17 @@ export interface GrassBlade {
   phase: number;
 }
 
+export interface GrassInteractionResult {
+  rustleEnergy: number;
+  disturbedTips: Array<{ x: number; y: number; vx: number; vy: number }>;
+}
+
 export class MeadowGrass {
   readonly blades: GrassBlade[] = [];
 
   constructor(seed: number) {
     const rng = mulberry32(seed + 424242);
 
-    // Natural meadow tufts (wild clustered roots radiating outward at natural drooping angles!)
     const tuftCount = 38;
     const tuftCenters: Array<{ x: number; spread: number; vigor: number }> = [];
     for (let t = 0; t < tuftCount; t++) {
@@ -47,13 +51,11 @@ export class MeadowGrass {
       const distFromMushroom = Math.abs(x);
       let layer: 0 | 1 = rng() < 0.56 ? 0 : 1;
       if (distFromMushroom < 24 && layer === 1) {
-        // Keep short mossy shoots at base of mushroom, push tall blades behind it
         if (rng() < 0.72) layer = 0;
       }
 
       const nearHeroClearance = distFromMushroom < 40 ? 0.36 + (distFromMushroom / 40) * 0.64 : 1.0;
 
-      // Wild variety: dense short undergrowth + medium curved meadow blades + tall arching stalks
       const tier = rng();
       let baseHeight: number;
       let baseWidth: number;
@@ -71,12 +73,10 @@ export class MeadowGrass {
       const height = baseHeight * tuft.vigor * nearHeroClearance;
       const width = baseWidth * (0.72 + Math.min(1, height / 70) * 0.35);
 
-      // Blades fan naturally outward from their tuft center and droop organically!
       const fanLean = clamp(offset / Math.max(4, tuft.spread), -1, 1) * (0.34 + rng() * 0.38);
       const heroPart = distFromMushroom < 46 ? Math.sign(x || 1) * 0.22 * (1 - distFromMushroom / 46) : 0;
       const baseLean = clamp(fanLean + heroPart + (rng() - 0.5) * 0.26, -0.82, 0.82);
 
-      // Mix of lush deep emerald, olive meadow, and occasional sun-cured dry golden straw blades
       const isDryStraw = rng() < 0.14;
       const hueShift = isDryStraw ? 0.95 + rng() * 0.45 : (rng() - 0.5) * 0.95;
 
@@ -89,13 +89,16 @@ export class MeadowGrass {
         angle: baseLean,
         angVel: 0,
         stiffness: 15 + rng() * 16,
-        damping: 3.1 + rng() * 1.9,
+        damping: 2.7 + rng() * 1.6,
         hueShift,
         shade: 0.52 + rng() * 0.62,
         layer,
         phase: rng() * Math.PI * 2,
       });
     }
+
+    // Sort by x so neighboring blade elastic wave coupling is O(N)
+    this.blades.sort((a, b) => a.x - b.x);
   }
 
   update(
@@ -108,10 +111,13 @@ export class MeadowGrass {
     cursorVelX: number,
     cursorVelY: number,
     cursorActive: boolean,
-  ): void {
+  ): GrassInteractionResult {
     const stepDt = Math.min(dt, 0.033);
     const windStrength = clamp(windSpeedMs * 0.055, 0.04, 0.52);
     const cursorSpeed = Math.hypot(cursorVelX, cursorVelY);
+
+    let rustleAccum = 0;
+    const disturbedTips: Array<{ x: number; y: number; vx: number; vy: number }> = [];
 
     for (let i = 0; i < this.blades.length; i++) {
       const b = this.blades[i]!;
@@ -124,32 +130,68 @@ export class MeadowGrass {
           : 0;
       const windTarget = b.baseLean + (gust1 + gust2) * windStrength + rainTremble;
 
+      // Neighboring blade elastic ripple coupling (when one blade bends hard, nearby blades lean with it!)
+      let neighborPull = 0;
+      if (i > 0) {
+        const left = this.blades[i - 1]!;
+        if (b.x - left.x < 10) neighborPull += (left.angle - left.baseLean) * 2.6;
+      }
+      if (i < this.blades.length - 1) {
+        const right = this.blades[i + 1]!;
+        if (right.x - b.x < 10) neighborPull += (right.angle - right.baseLean) * 2.6;
+      }
+
       let externalTorque = 0;
       if (cursorActive) {
+        const tipX = b.x + Math.sin(b.angle) * b.height;
+        const tipY = b.y - Math.cos(b.angle) * b.height;
         const midX = b.x + Math.sin(b.angle) * b.height * 0.55;
         const midY = b.y - Math.cos(b.angle) * b.height * 0.55;
         const dx = midX - cursorWorldX;
         const dy = midY - cursorWorldY;
         const dist = Math.hypot(dx, dy);
-        const reach = 42 + b.height * 0.35;
+        const reach = 56 + b.height * 0.48;
 
         if (dist < reach) {
-          const influence = Math.pow(1 - dist / reach, 1.65);
+          const influence = Math.pow(1 - dist / reach, 1.55);
           const partDir = dx === 0 ? (b.x >= 0 ? 1 : -1) : Math.sign(dx);
-          const partForce = partDir * influence * 16.0;
+          const partForce = partDir * influence * 24.0;
           const sweepForce =
-            clamp(cursorVelX * 0.055, -24, 24) *
+            clamp(cursorVelX * 0.085, -36, 36) *
             influence *
-            (0.45 + Math.min(1, cursorSpeed / 120));
-          const downPress = cursorVelY > 0 ? partDir * clamp(cursorVelY * 0.02, 0, 7) * influence : 0;
+            (0.5 + Math.min(1.2, cursorSpeed / 100));
+          const downPress =
+            cursorVelY > 0 ? partDir * clamp(cursorVelY * 0.03, 0, 11) * influence : 0;
           externalTorque = partForce + sweepForce + downPress;
+
+          const energy = influence * (0.25 + clamp(cursorSpeed / 220, 0, 1.4));
+          rustleAccum += energy;
+
+          // Flick dew/rain mist off grass tips on swift brush!
+          if (cursorSpeed > 95 && influence > 0.35 && disturbedTips.length < 6 && Math.random() < 0.22) {
+            disturbedTips.push({
+              x: tipX,
+              y: tipY,
+              vx: clamp(cursorVelX * 0.24, -75, 75) + (Math.random() - 0.5) * 24,
+              vy: -(24 + Math.random() * 44),
+            });
+          }
         }
       }
 
-      const acc = (windTarget - b.angle) * b.stiffness - b.angVel * b.damping + externalTorque;
+      const acc =
+        (windTarget - b.angle) * b.stiffness -
+        b.angVel * b.damping +
+        neighborPull +
+        externalTorque;
       b.angVel += acc * stepDt;
       b.angle += b.angVel * stepDt;
-      b.angle = clamp(b.angle, -1.32, 1.32);
+      b.angle = clamp(b.angle, -1.36, 1.36);
     }
+
+    return {
+      rustleEnergy: clamp(rustleAccum / 14, 0, 1),
+      disturbedTips,
+    };
   }
 }
