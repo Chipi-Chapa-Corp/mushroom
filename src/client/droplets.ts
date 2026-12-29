@@ -189,18 +189,18 @@ export class WeatherParticleSystem {
       r.x += r.vx * stepDt;
       r.y += r.vy * stepDt;
 
-      // Cursor acts like a hand/fingertip in the rain: nearby drops scatter & splash off!
+      // Subtle cursor deflection in rain (only direct hit splashes a single bead!)
       if (cursorActive && cursorWorldY < 10) {
         const dx = r.x - cursorWorldX;
         const dy = r.y - cursorWorldY;
         const d = Math.hypot(dx, dy);
-        if (d < 13 && r.depth > 0.55) {
-          this.spawnSplash(r.x, r.y, 2, 0.7);
+        if (d < 6.5 && r.depth > 0.72) {
+          this.spawnSplash(r.x, r.y, 1, 0.55);
           r.x = -WORLD_HALF_WIDTH_MM - 90 + Math.random() * (WORLD_WIDTH_MM + 180);
           r.y = Math.min(cameraTopMm, -210) - Math.random() * 30;
           continue;
-        } else if (d < 34) {
-          r.vx += (dx / Math.max(4, d)) * 180 * stepDt;
+        } else if (d < 22) {
+          r.vx += (dx / Math.max(4, d)) * 110 * stepDt;
         }
       }
 

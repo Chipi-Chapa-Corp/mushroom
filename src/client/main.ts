@@ -631,6 +631,7 @@ async function bootstrap(): Promise<void> {
       timeSec,
       state.weather.windSpeedMs,
       rainRate,
+      state.weather.humidity,
       cursorWorldX,
       cursorWorldY,
       cursorVelX,
@@ -638,7 +639,7 @@ async function bootstrap(): Promise<void> {
       isCursorLive,
     );
 
-    if ((state.weather.raining || state.weather.humidity > 0.72) && grassRes.disturbedTips.length > 0) {
+    if (grassRes.disturbedTips.length > 0) {
       for (const tip of grassRes.disturbedTips) {
         particles.spawnGrassDewFlick(tip.x, tip.y, tip.vx, tip.vy);
       }

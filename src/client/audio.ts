@@ -1,12 +1,12 @@
 import { clamp } from '../shared/noise';
 
 export interface AmbientAudioState {
-  depthSubmerge: number; // 0 = above ground, 1 = deep underground
-  rainIntensity: number; // mm/h
-  windSpeed: number; // m/s
-  daylight: number; // 0..1
-  grassRustle: number; // 0..1 instantaneous grass movement from cursor
-  wormActivity: number; // 0..1 nearby active worm crawling
+  depthSubmerge: number;
+  rainIntensity: number;
+  windSpeed: number;
+  daylight: number;
+  grassRustle: number;
+  wormActivity: number;
 }
 
 export class TerrariumAudio {
@@ -20,13 +20,14 @@ export class TerrariumAudio {
   private underGain: GainNode | null = null;
   private rustleGain: GainNode | null = null;
   private rustleFilter: BiquadFilterNode | null = null;
-  private noiseBuf: AudioBuffer | null = null;
+  private whiteBuf: AudioBuffer | null = null;
+  private pinkBuf: AudioBuffer | null = null;
 
   private muted = false;
   private unlocked = false;
-  private cricketCooldown = 1.2;
-  private birdCooldown = 3.5;
-  private rainDropCooldown = 0.08;
+  private cricketCooldown = 1.0;
+  private birdCooldown = 2.8;
+  private rainDropCooldown = 0.07;
   private crumbCooldown = 0;
 
   isMuted(): boolean {
@@ -54,54 +55,72 @@ export class TerrariumAudio {
       return;
     }
 
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     const ctx = new AudioCtx();
     this.ctx = ctx;
 
-    // 4-second seamless pink/brown-weighted noise buffer
     const sampleRate = ctx.sampleRate;
     const len = sampleRate * 4;
-    const buf = ctx.createBuffer(2, len, sampleRate);
+
+    // 1. Pink/brown noise buffer for warm wind & deep subterranean earth ambiance
+    const pinkBuf = ctx.createBuffer(2, len, sampleRate);
+    // 2. Crisp white noise buffer for rain, grass rustle, and sand granules (full HF energy!)
+    const whiteBuf = ctx.createBuffer(2, len, sampleRate);
+
     for (let ch = 0; ch < 2; ch++) {
-      const data = buf.getChannelData(ch);
+      const pData = pinkBuf.getChannelData(ch);
+      const wData = whiteBuf.getChannelData(ch);
       let b0 = 0;
       let b1 = 0;
       let b2 = 0;
       for (let i = 0; i < len; i++) {
-        const white = Math.random() * 2 - 1;
-        b0 = 0.997 * b0 + white * 0.029;
-        b1 = 0.985 * b1 + white * 0.032;
-        b2 = 0.950 * b2 + white * 0.048;
-        data[i] = clamp((b0 + b1 + b2 + white * 0.12) * 1.4, -1, 1);
+        const w = Math.random() * 2 - 1;
+        wData[i] = w;
+        b0 = 0.996 * b0 + w * 0.038;
+        b1 = 0.982 * b1 + w * 0.044;
+        b2 = 0.945 * b2 + w * 0.062;
+        pData[i] = clamp((b0 + b1 + b2 + w * 0.08) * 1.8, -1, 1);
       }
     }
-    this.noiseBuf = buf;
+    this.pinkBuf = pinkBuf;
+    this.whiteBuf = whiteBuf;
+
+    // Gentle mastering compressor prevents clipping while keeping nature sounds lush and clear
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -14;
+    comp.knee.value = 18;
+    comp.ratio.value = 4;
+    comp.attack.value = 0.01;
+    comp.release.value = 0.18;
+    comp.connect(ctx.destination);
 
     const master = ctx.createGain();
-    master.gain.value = this.muted ? 0 : 0.72;
-    master.connect(ctx.destination);
+    master.gain.value = this.muted ? 0 : 0.88;
+    master.connect(comp);
     this.masterGain = master;
 
-    // Shared surface low-pass filter (muffles surface wind/rain/birds naturally as you scroll deep underground!)
+    // Surface low-pass filter muffles above-ground wind/rain/birds naturally as viewer scrolls underground
     const surfaceFilter = ctx.createBiquadFilter();
     surfaceFilter.type = 'lowpass';
-    surfaceFilter.frequency.value = 14000;
-    surfaceFilter.Q.value = 0.6;
+    surfaceFilter.frequency.value = 16000;
+    surfaceFilter.Q.value = 0.55;
     surfaceFilter.connect(master);
     this.surfaceFilter = surfaceFilter;
 
-    // 1. Forest wind layer
+    // 1. Forest wind layer (warm pink noise)
     const windSrc = ctx.createBufferSource();
-    windSrc.buffer = buf;
+    windSrc.buffer = pinkBuf;
     windSrc.loop = true;
     const windFilter = ctx.createBiquadFilter();
     windFilter.type = 'bandpass';
-    windFilter.frequency.value = 340;
-    windFilter.Q.value = 1.4;
+    windFilter.frequency.value = 380;
+    windFilter.Q.value = 1.1;
     const windGain = ctx.createGain();
-    windGain.gain.value = 0.02;
+    windGain.gain.value = 0.08;
     windSrc.connect(windFilter);
     windFilter.connect(windGain);
     windGain.connect(surfaceFilter);
@@ -109,33 +128,36 @@ export class TerrariumAudio {
     this.windFilter = windFilter;
     this.windGain = windGain;
 
-    // 2. Czech rain layer
+    // 2. Czech rain layer (rich broadband white noise sculpted with highpass + soft lowpass)
     const rainSrc = ctx.createBufferSource();
-    rainSrc.buffer = buf;
+    rainSrc.buffer = whiteBuf;
     rainSrc.loop = true;
-    rainSrc.playbackRate.value = 1.35;
+    const rainHp = ctx.createBiquadFilter();
+    rainHp.type = 'highpass';
+    rainHp.frequency.value = 750;
     const rainFilter = ctx.createBiquadFilter();
-    rainFilter.type = 'bandpass';
-    rainFilter.frequency.value = 2100;
-    rainFilter.Q.value = 0.55;
+    rainFilter.type = 'lowpass';
+    rainFilter.frequency.value = 4600;
+    rainFilter.Q.value = 0.6;
     const rainGain = ctx.createGain();
     rainGain.gain.value = 0;
-    rainSrc.connect(rainFilter);
+    rainSrc.connect(rainHp);
+    rainHp.connect(rainFilter);
     rainFilter.connect(rainGain);
     rainGain.connect(surfaceFilter);
     rainSrc.start();
     this.rainFilter = rainFilter;
     this.rainGain = rainGain;
 
-    // 3. Intimate underground earth resonance (soft muffled soil ambiance when scrolled below surface)
+    // 3. Intimate underground earth resonance (muffled deep soil bed)
     const underSrc = ctx.createBufferSource();
-    underSrc.buffer = buf;
+    underSrc.buffer = pinkBuf;
     underSrc.loop = true;
-    underSrc.playbackRate.value = 0.48;
+    underSrc.playbackRate.value = 0.55;
     const underFilter = ctx.createBiquadFilter();
     underFilter.type = 'lowpass';
-    underFilter.frequency.value = 155;
-    underFilter.Q.value = 0.8;
+    underFilter.frequency.value = 185;
+    underFilter.Q.value = 0.7;
     const underGain = ctx.createGain();
     underGain.gain.value = 0;
     underSrc.connect(underFilter);
@@ -144,15 +166,14 @@ export class TerrariumAudio {
     underSrc.start();
     this.underGain = underGain;
 
-    // 4. Interactive grass rustle layer driven by cursor movement
+    // 4. Crisp interactive grass rustle layer (white noise bandpass!)
     const rustleSrc = ctx.createBufferSource();
-    rustleSrc.buffer = buf;
+    rustleSrc.buffer = whiteBuf;
     rustleSrc.loop = true;
-    rustleSrc.playbackRate.value = 1.65;
     const rustleFilter = ctx.createBiquadFilter();
     rustleFilter.type = 'bandpass';
-    rustleFilter.frequency.value = 3200;
-    rustleFilter.Q.value = 1.2;
+    rustleFilter.frequency.value = 3400;
+    rustleFilter.Q.value = 1.1;
     const rustleGain = ctx.createGain();
     rustleGain.gain.value = 0;
     rustleSrc.connect(rustleFilter);
@@ -170,7 +191,7 @@ export class TerrariumAudio {
 
   private applyMasterGain(): void {
     if (!this.ctx || !this.masterGain) return;
-    this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.72, this.ctx.currentTime, 0.08);
+    this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.88, this.ctx.currentTime, 0.08);
   }
 
   update(dt: number, state: AmbientAudioState, timeSec: number): void {
@@ -179,53 +200,53 @@ export class TerrariumAudio {
     const now = this.ctx.currentTime;
     const sub = clamp(state.depthSubmerge, 0, 1);
 
-    // Muffle surface sound smoothly as viewer descends underground (14 kHz -> 240 Hz!)
-    const surfCutoff = 240 + Math.pow(1 - sub, 2.2) * 13500;
+    // Muffle surface ambiance smoothly as viewer scrolls underground (16 kHz -> 280 Hz)
+    const surfCutoff = 280 + Math.pow(1 - sub, 2.0) * 15500;
     this.surfaceFilter?.frequency.setTargetAtTime(surfCutoff, now, 0.14);
 
-    // Gentle living wind swells
-    const windBase = clamp(state.windSpeed / 9, 0.12, 1.0);
-    const gust = 0.72 + 0.28 * Math.sin(timeSec * 0.42) + 0.18 * Math.sin(timeSec * 1.13);
-    this.windGain?.gain.setTargetAtTime(0.032 * windBase * gust * (1 - sub * 0.65), now, 0.2);
-    this.windFilter?.frequency.setTargetAtTime(240 + windBase * 320 + gust * 110, now, 0.25);
+    // Living wind swells
+    const windBase = clamp(state.windSpeed / 7, 0.25, 1.0);
+    const gust = 0.70 + 0.30 * Math.sin(timeSec * 0.42) + 0.18 * Math.sin(timeSec * 1.13);
+    this.windGain?.gain.setTargetAtTime(0.18 * windBase * gust * (1 - sub * 0.55), now, 0.2);
+    this.windFilter?.frequency.setTargetAtTime(260 + windBase * 360 + gust * 130, now, 0.25);
 
-    // Czech rain intensity bed + individual leaf/humus raindrop patters
-    const rainNorm = state.rainIntensity > 0.02 ? clamp(0.28 + state.rainIntensity * 0.14, 0, 1) : 0;
-    this.rainGain?.gain.setTargetAtTime(rainNorm * 0.16 * (1 - sub * 0.55), now, 0.25);
-    this.rainFilter?.frequency.setTargetAtTime(1600 + rainNorm * 1800, now, 0.25);
+    // Rich Czech rain bed + audible leaf/humus patters
+    const rainNorm = state.rainIntensity > 0.02 ? clamp(0.38 + state.rainIntensity * 0.16, 0, 1) : 0;
+    this.rainGain?.gain.setTargetAtTime(rainNorm * 0.26 * (1 - sub * 0.45), now, 0.22);
+    this.rainFilter?.frequency.setTargetAtTime(3200 + rainNorm * 3200, now, 0.25);
 
-    if (rainNorm > 0.05 && sub < 0.75) {
+    if (rainNorm > 0.05 && sub < 0.8) {
       this.rainDropCooldown -= dt;
       if (this.rainDropCooldown <= 0) {
-        this.rainDropCooldown = (0.04 + Math.random() * 0.18) / Math.max(0.3, rainNorm);
-        this.playRainPatter(0.015 + Math.random() * 0.025 * rainNorm);
+        this.rainDropCooldown = (0.045 + Math.random() * 0.17) / Math.max(0.35, rainNorm);
+        this.playRainPatter(0.055 + Math.random() * 0.07 * rainNorm);
       }
     }
 
-    // Deep underground earth hush + faint worm rustle
-    const underVol = sub * (0.09 + state.wormActivity * 0.06);
+    // Deep underground earth resonance + faint worm activity
+    const underVol = sub * (0.26 + state.wormActivity * 0.14);
     this.underGain?.gain.setTargetAtTime(underVol, now, 0.18);
 
-    // Interactive grass rustle directly proportional to cursor-grass velocity
+    // Crisp audible grass rustle under cursor
     const rustle = clamp(state.grassRustle, 0, 1);
-    this.rustleGain?.gain.setTargetAtTime(rustle * 0.13 * (1 - sub * 0.8), now, 0.045);
-    this.rustleFilter?.frequency.setTargetAtTime(2400 + rustle * 2600, now, 0.06);
+    this.rustleGain?.gain.setTargetAtTime(rustle * 0.32 * (1 - sub * 0.75), now, 0.04);
+    this.rustleFilter?.frequency.setTargetAtTime(2400 + rustle * 2600, now, 0.05);
 
-    // Night crickets (when dark, calm, near surface)
-    if (state.daylight < 0.28 && sub < 0.6 && rainNorm < 0.6) {
+    // Night crickets
+    if (state.daylight < 0.28 && sub < 0.65 && rainNorm < 0.75) {
       this.cricketCooldown -= dt;
       if (this.cricketCooldown <= 0) {
-        this.cricketCooldown = 1.6 + Math.random() * 3.8;
-        this.playCricketChirp((1 - state.daylight * 3) * (1 - rainNorm * 0.65));
+        this.cricketCooldown = 1.4 + Math.random() * 3.4;
+        this.playCricketChirp((1 - state.daylight * 3) * (1 - rainNorm * 0.45));
       }
     }
 
-    // Distant forest birds (daytime / dawn, near surface)
-    if (state.daylight > 0.22 && sub < 0.55 && rainNorm < 0.5) {
+    // Distant forest birds by day
+    if (state.daylight > 0.22 && sub < 0.55 && rainNorm < 0.55) {
       this.birdCooldown -= dt;
       if (this.birdCooldown <= 0) {
-        this.birdCooldown = 4.5 + Math.random() * 9.5;
-        this.playDistantBird(state.daylight * (1 - rainNorm * 0.7));
+        this.birdCooldown = 4.0 + Math.random() * 8.5;
+        this.playDistantBird(state.daylight * (1 - rainNorm * 0.6));
       }
     }
 
@@ -237,25 +258,25 @@ export class TerrariumAudio {
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-    const f0 = 750 + Math.random() * 1400;
+    const f0 = 720 + Math.random() * 1450;
     osc.type = 'sine';
     osc.frequency.setValueAtTime(f0, now);
-    osc.frequency.exponentialRampToValueAtTime(f0 * 0.42, now + 0.028);
+    osc.frequency.exponentialRampToValueAtTime(f0 * 0.44, now + 0.032);
     gain.gain.setValueAtTime(0.0001, now);
     gain.gain.linearRampToValueAtTime(vol, now + 0.004);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
     osc.connect(gain);
     gain.connect(this.surfaceFilter);
     osc.start(now);
-    osc.stop(now + 0.036);
+    osc.stop(now + 0.042);
   }
 
   private playCricketChirp(intensity: number): void {
     if (!this.ctx || !this.surfaceFilter) return;
     const now = this.ctx.currentTime;
     const pulses = 2 + Math.floor(Math.random() * 3);
-    const baseFreq = 4150 + Math.random() * 320;
-    const vol = clamp(intensity, 0.1, 1) * 0.012;
+    const baseFreq = 4100 + Math.random() * 340;
+    const vol = clamp(intensity, 0.2, 1) * 0.055;
 
     for (let i = 0; i < pulses; i++) {
       const t = now + i * 0.068;
@@ -277,8 +298,8 @@ export class TerrariumAudio {
     if (!this.ctx || !this.surfaceFilter) return;
     const now = this.ctx.currentTime;
     const notes = 2 + Math.floor(Math.random() * 2);
-    const root = 2400 + Math.random() * 900;
-    const vol = clamp(intensity, 0.1, 1) * 0.014;
+    const root = 2350 + Math.random() * 900;
+    const vol = clamp(intensity, 0.2, 1) * 0.06;
 
     for (let i = 0; i < notes; i++) {
       const t = now + i * (0.14 + Math.random() * 0.06);
@@ -303,25 +324,23 @@ export class TerrariumAudio {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
 
-    // Soft, fleshy low-mid organic elastic thump
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(145, now);
-    osc.frequency.exponentialRampToValueAtTime(58, now + 0.13);
+    osc.frequency.setValueAtTime(155, now);
+    osc.frequency.exponentialRampToValueAtTime(56, now + 0.14);
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.14, now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    gain.gain.linearRampToValueAtTime(0.36, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
     osc.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.18);
+    osc.stop(now + 0.19);
 
-    // Quick watery flick if droplets shake off!
     const count = Math.min(8, detachedDrops);
     for (let i = 0; i < count; i++) {
-      const delay = 0.04 + i * 0.035 + Math.random() * 0.05;
-      this.scheduleWaterPlip(now + delay, 0.025 + Math.random() * 0.025, 1150 + Math.random() * 900);
+      const delay = 0.04 + i * 0.038 + Math.random() * 0.04;
+      this.scheduleWaterPlip(now + delay, 0.09 + Math.random() * 0.06, 1100 + Math.random() * 900);
     }
   }
 
@@ -329,7 +348,7 @@ export class TerrariumAudio {
     if (!this.ctx || !this.surfaceFilter || this.muted || this.ctx.state !== 'running') return;
     this.scheduleWaterPlip(
       this.ctx.currentTime,
-      clamp(intensity, 0.1, 1) * 0.032,
+      clamp(intensity, 0.15, 1) * 0.11,
       820 + Math.random() * 750,
     );
   }
@@ -340,14 +359,14 @@ export class TerrariumAudio {
     const gain = this.ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(freq * 0.72, when);
-    osc.frequency.exponentialRampToValueAtTime(freq * 1.45, when + 0.036);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.48, when + 0.038);
     gain.gain.setValueAtTime(0.0001, when);
     gain.gain.linearRampToValueAtTime(vol, when + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.052);
+    gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.056);
     osc.connect(gain);
     gain.connect(this.surfaceFilter);
     osc.start(when);
-    osc.stop(when + 0.06);
+    osc.stop(when + 0.065);
   }
 
   playSoilTap(isRock: boolean, intensity = 0.6): void {
@@ -356,41 +375,38 @@ export class TerrariumAudio {
     this.crumbCooldown = 0.055;
 
     const now = this.ctx.currentTime;
-    const vol = clamp(intensity, 0.1, 1);
+    const vol = clamp(intensity, 0.15, 1);
 
     if (isRock) {
-      // Crisp muted mineral knock on stone behind glass
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(520 + Math.random() * 240, now);
-      osc.frequency.exponentialRampToValueAtTime(190, now + 0.045);
+      osc.frequency.exponentialRampToValueAtTime(185, now + 0.048);
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(0.08 * vol, now + 0.003);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+      gain.gain.linearRampToValueAtTime(0.24 * vol, now + 0.003);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
       osc.connect(gain);
       gain.connect(this.masterGain);
       osc.start(now);
-      osc.stop(now + 0.06);
+      osc.stop(now + 0.065);
       return;
     }
 
-    if (!this.noiseBuf) return;
-    // Soft granular sand/soil trickle sound
+    if (!this.whiteBuf) return;
     const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuf;
-    src.playbackRate.value = 1.2 + Math.random() * 0.6;
+    src.buffer = this.whiteBuf;
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.value = 1400 + Math.random() * 1400;
-    filter.Q.value = 1.6;
+    filter.frequency.value = 1800 + Math.random() * 1800;
+    filter.Q.value = 1.4;
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.032 * vol, now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+    gain.gain.linearRampToValueAtTime(0.18 * vol, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
     src.connect(filter);
     filter.connect(gain);
     gain.connect(this.masterGain);
-    src.start(now, Math.random() * 2.5, 0.09);
+    src.start(now, Math.random() * 2.5, 0.095);
   }
 }

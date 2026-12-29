@@ -16,6 +16,7 @@ export interface GrassBlade {
   shade: number;
   layer: 0 | 1;
   phase: number;
+  wetness: number; // 0..1 accumulated rain/dew moisture on this blade
 }
 
 export interface GrassInteractionResult {
@@ -94,6 +95,7 @@ export class MeadowGrass {
         shade: 0.52 + rng() * 0.62,
         layer,
         phase: rng() * Math.PI * 2,
+        wetness: rng() * 0.35,
       });
     }
 
@@ -106,6 +108,7 @@ export class MeadowGrass {
     timeSec: number,
     windSpeedMs: number,
     rainIntensity: number,
+    humidity: number,
     cursorWorldX: number,
     cursorWorldY: number,
     cursorVelX: number,
@@ -115,12 +118,19 @@ export class MeadowGrass {
     const stepDt = Math.min(dt, 0.033);
     const windStrength = clamp(windSpeedMs * 0.055, 0.04, 0.52);
     const cursorSpeed = Math.hypot(cursorVelX, cursorVelY);
+    const accumRate =
+      rainIntensity > 0.02
+        ? 0.022 * clamp(rainIntensity, 0.3, 6)
+        : humidity > 0.82
+          ? 0.003 * (humidity - 0.8) * 5
+          : -0.004;
 
     let rustleAccum = 0;
     const disturbedTips: Array<{ x: number; y: number; vx: number; vy: number }> = [];
 
     for (let i = 0; i < this.blades.length; i++) {
       const b = this.blades[i]!;
+      b.wetness = clamp(b.wetness + accumRate * stepDt * (0.7 + 0.6 * ((i * 37) % 10) / 10), 0, 1);
 
       const gust1 = Math.sin(timeSec * 1.35 + b.x * 0.018 + b.phase);
       const gust2 = Math.sin(timeSec * 2.9 - b.x * 0.041 + b.phase * 1.7) * 0.45;
@@ -167,13 +177,14 @@ export class MeadowGrass {
           const energy = influence * (0.25 + clamp(cursorSpeed / 220, 0, 1.4));
           rustleAccum += energy;
 
-          // Flick dew/rain mist off grass tips on swift brush!
-          if (cursorSpeed > 95 && influence > 0.35 && disturbedTips.length < 6 && Math.random() < 0.22) {
+          // Flick a real droplet ONLY when this blade has genuinely accumulated moisture!
+          if (b.wetness >= 0.68 && cursorSpeed > 110 && influence > 0.42 && disturbedTips.length < 3) {
+            b.wetness = 0.04;
             disturbedTips.push({
               x: tipX,
               y: tipY,
-              vx: clamp(cursorVelX * 0.24, -75, 75) + (Math.random() - 0.5) * 24,
-              vy: -(24 + Math.random() * 44),
+              vx: clamp(cursorVelX * 0.22, -65, 65) + (Math.random() - 0.5) * 18,
+              vy: -(20 + Math.random() * 34),
             });
           }
         }

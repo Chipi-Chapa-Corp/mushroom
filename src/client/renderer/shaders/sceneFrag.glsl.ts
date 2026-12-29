@@ -80,6 +80,18 @@ float fbm3(vec2 p) {
   return v;
 }
 
+// Organic circular jittered mineral grit / tiny soil grains (ZERO square grid artifacts on 5x macro zoom!)
+float grainDots(vec2 p, float density, float minR, float maxR) {
+  vec2 cell = floor(p);
+  vec2 loc = fract(p) - 0.5;
+  vec2 rnd = hash22(cell + 17.3);
+  if (rnd.x < 1.0 - density) return 0.0;
+  vec2 off = (hash22(cell + 89.1) - 0.5) * 0.55;
+  float r = mix(minR, maxR, rnd.y);
+  float d = length(loc - off);
+  return 1.0 - smoothstep(r * 0.55, r, d);
+}
+
 float sampleSurfaceY(float xMm) {
   float u = clamp((xMm + WORLD_HALF_W) / WORLD_W, 0.0, 1.0);
   vec4 enc = texture(uSurfaceTex, vec2(u, 0.5));
@@ -354,14 +366,20 @@ vec3 renderSoil(vec2 worldMm, float surfY) {
 
   // Multi-scale photographic earth micro-grain (with ultra-fine macro quartz grit visible on 2x-5x zoom!)
   float macroZoomFactor = smoothstep(520.0, 140.0, uViewSizeMm.x);
-  float grainUltra = noise(worldMm * 6.4);
-  float grainFine = mix(noise(worldMm * 1.95), noise(worldMm * 1.95) * 0.65 + grainUltra * 0.35, macroZoomFactor);
-  float grainMed = noise(worldMm * 0.62 + 4.3);
+  float grainUltra = fbm3(worldMm * 4.2);
+  float grainFine = mix(fbm3(worldMm * 1.35), fbm3(worldMm * 1.35) * 0.62 + grainUltra * 0.38, macroZoomFactor);
+  float grainMed = fbm3(worldMm * 0.45 + 4.3);
   float grainCoarse = fbm3(worldMm * 0.14);
   float clodMottle = fbm(worldMm * 0.042 + vec2(2.7, 9.1));
   float strataWave = fbm(vec2(worldMm.x * 0.018, worldMm.y * 0.052));
-  float microPebble = smoothstep(0.84, 0.96, noise(worldMm * 0.92 + vec2(15.2, 6.8)));
-  float darkHumusSpeck = smoothstep(0.76, 0.93, noise(worldMm * 1.25 - vec2(8.1, 11.4)));
+  float microPebble =
+    grainDots(worldMm * 0.58 + vec2(15.2, 6.8), 0.36, 0.12, 0.26) +
+    grainDots(worldMm * 1.45 - vec2(4.7, 9.1), 0.42, 0.10, 0.22) * 0.7;
+  microPebble = clamp(microPebble, 0.0, 1.0);
+  float darkHumusSpeck =
+    grainDots(worldMm * 0.72 - vec2(8.1, 11.4), 0.42, 0.14, 0.30) +
+    grainDots(worldMm * 1.85 + vec2(3.3, 1.9), 0.48, 0.10, 0.24) * 0.65;
+  darkHumusSpeck = clamp(darkHumusSpeck, 0.0, 1.0);
 
   // Smooth continuous horizon weights matching our geological profile
   float humusDepth = 28.0 + (fbm3(vec2(worldMm.x * 0.015, 2.5)) - 0.5) * 18.0 + (grainCoarse - 0.5) * 8.0;
@@ -469,16 +487,17 @@ vec3 renderSoil(vec2 worldMm, float surfY) {
     soilCol = mix(soilCol, rockColor, rockMask);
   }
 
-  // Earthworm carved burrows: deep shadowed hollow cavity with top-lip overhang & crumbly rim
-  if (burrow > 0.03 && rockMask < 0.5) {
+  // Earthworm carved burrows: crisp granular crumbly recessed walls (stays sharp even on 5x macro zoom!)
+  float burrowRough = clamp(burrow + (grainMed - 0.5) * 0.26 + (grainFine - 0.5) * 0.14, 0.0, 1.0);
+  if (burrowRough > 0.08 && burrow > 0.02 && rockMask < 0.5) {
     vec2 texel = vec2(1.0 / 160.0, 1.0 / 320.0);
     float bUp = texture(uDynamicTex, clamp(worldUv + vec2(0.0, -texel.y), 0.0, 1.0)).b;
     float bDn = texture(uDynamicTex, clamp(worldUv + vec2(0.0, texel.y), 0.0, 1.0)).b;
-    float cavity = smoothstep(0.06, 0.72, burrow);
+    float cavity = smoothstep(0.14, 0.68, burrowRough);
     float topShadow = clamp((burrow - bUp) * 2.8, 0.0, 1.0);
     float botRim = clamp((burrow - bDn) * 2.2, 0.0, 1.0);
 
-    vec3 cavityCol = soilCol * (0.16 + 0.14 * grainMed);
+    vec3 cavityCol = soilCol * (0.15 + 0.16 * grainFine);
     soilCol = mix(soilCol, cavityCol, cavity * 0.90);
     soilCol *= 1.0 - topShadow * 0.38;
     soilCol += soilCol * botRim * 0.24;

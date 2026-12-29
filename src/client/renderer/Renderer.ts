@@ -31,10 +31,9 @@ import {
   COMPOSITE_FRAG,
 } from './shaders/postFrag.glsl';
 import { SCENE_FRAG } from './shaders/sceneFrag.glsl';
-import { WORM_FRAG, WORM_VERT } from './shaders/wormShader';
+import { WORM_FRAG } from './shaders/wormShader';
 
 const MAX_MYCELIUM_SEGMENTS = 3000;
-const MAX_WORM_SEGMENTS = 128;
 const MAX_GRASS_BLADES = 460;
 const MAX_WEATHER_PARTICLES = 600;
 
@@ -82,10 +81,7 @@ export class TerrariumRenderer {
   private readonly myceliumData = new Float32Array(MAX_MYCELIUM_SEGMENTS * 12);
   private myceliumCount = 0;
 
-  private readonly wormVao: WebGLVertexArrayObject;
-  private readonly wormInstBuf: WebGLBuffer;
-  private readonly wormData = new Float32Array(MAX_WORM_SEGMENTS * 9);
-  private wormCount = 0;
+  private readonly wormPtsBuf = new Float32Array(16 * 2);
 
   private readonly grassVao: WebGLVertexArrayObject;
   private readonly grassInstBuf: WebGLBuffer;
@@ -128,7 +124,7 @@ export class TerrariumRenderer {
     this.sceneProg = createProgram(gl, FULLSCREEN_VERT, SCENE_FRAG);
     this.mushroomProg = createProgram(gl, FULLSCREEN_VERT, MUSHROOM_FRAG);
     this.myceliumProg = createProgram(gl, MYCELIUM_VERT, MYCELIUM_FRAG);
-    this.wormProg = createProgram(gl, WORM_VERT, WORM_FRAG);
+    this.wormProg = createProgram(gl, FULLSCREEN_VERT, WORM_FRAG);
     this.grassProg = createProgram(gl, GRASS_VERT, GRASS_FRAG);
     this.weatherProg = createProgram(gl, WEATHER_VERT, WEATHER_FRAG);
     this.bloomExtractProg = createProgram(gl, FULLSCREEN_VERT, BLOOM_EXTRACT_FRAG);
@@ -144,10 +140,6 @@ export class TerrariumRenderer {
     const myc = this.initMyceliumBuffers();
     this.myceliumVao = myc.vao;
     this.myceliumInstBuf = myc.instBuf;
-
-    const wrm = this.initWormBuffers();
-    this.wormVao = wrm.vao;
-    this.wormInstBuf = wrm.instBuf;
 
     const grs = this.initGrassBuffers();
     this.grassVao = grs.vao;
@@ -186,39 +178,6 @@ export class TerrariumRenderer {
 
     gl.enableVertexAttribArray(3);
     gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 32);
-    gl.vertexAttribDivisor(3, 1);
-
-    gl.bindVertexArray(null);
-    return { vao, instBuf };
-  }
-
-  private initWormBuffers(): { vao: WebGLVertexArrayObject; instBuf: WebGLBuffer } {
-    const gl = this.gl;
-    const vao = gl.createVertexArray()!;
-    gl.bindVertexArray(vao);
-
-    const quad = new Float32Array([-1, 0, 1, 0, -1, 1, 1, 0, 1, 1, -1, 1]);
-    const quadBuf = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, quad, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-
-    const instBuf = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, this.wormData.byteLength, gl.DYNAMIC_DRAW);
-
-    const stride = 9 * 4;
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, stride, 0);
-    gl.vertexAttribDivisor(1, 1);
-
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 16);
-    gl.vertexAttribDivisor(2, 1);
-
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 32);
     gl.vertexAttribDivisor(3, 1);
 
     gl.bindVertexArray(null);
@@ -368,35 +327,6 @@ export class TerrariumRenderer {
     if (segIdx > 0) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.myceliumInstBuf);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.myceliumData.subarray(0, segIdx * 12));
-    }
-
-    // 3. Worm segment instances
-    let wSeg = 0;
-    for (let wi = 0; wi < state.worms.length; wi++) {
-      const w = state.worms[wi]!;
-      const pts = w.points;
-      const denom = Math.max(1, pts.length - 1);
-      for (let pi = 0; pi < pts.length - 1; pi++) {
-        if (wSeg >= MAX_WORM_SEGMENTS) break;
-        const a = pts[pi]!;
-        const b = pts[pi + 1]!;
-        const off = wSeg * 9;
-        this.wormData[off] = a.x;
-        this.wormData[off + 1] = a.y;
-        this.wormData[off + 2] = b.x;
-        this.wormData[off + 3] = b.y;
-        this.wormData[off + 4] = w.radiusMm;
-        this.wormData[off + 5] = w.radiusMm;
-        this.wormData[off + 6] = pi / denom;
-        this.wormData[off + 7] = (pi + 1) / denom;
-        this.wormData[off + 8] = w.phase;
-        wSeg++;
-      }
-    }
-    this.wormCount = wSeg;
-    if (wSeg > 0) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.wormInstBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.wormData.subarray(0, wSeg * 9));
     }
   }
 
@@ -553,17 +483,46 @@ export class TerrariumRenderer {
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.myceliumCount);
     }
 
-    // ===== PASS 5: EARTHWORMS =====
-    if (this.wormCount > 0 && viewBotMm > 0) {
+    // ===== PASS 5: SEAMLESS 3D SPLINE-TUBE EARTHWORMS =====
+    if (state.worms.length > 0 && viewBotMm > 0) {
       gl.useProgram(this.wormProg);
-      gl.bindVertexArray(this.wormVao);
+      gl.bindVertexArray(this.emptyVao);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.surfaceTex);
       gl.uniform1i(gl.getUniformLocation(this.wormProg, 'uSurfaceTex'), 0);
       gl.uniform2f(gl.getUniformLocation(this.wormProg, 'uCameraCenterMm'), camera.centerXMm, camera.centerYMm);
       gl.uniform2f(gl.getUniformLocation(this.wormProg, 'uViewSizeMm'), camera.viewWidthMm, camera.viewHeightMm);
       gl.uniform1f(gl.getUniformLocation(this.wormProg, 'uDaylight'), day);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.wormCount);
+      gl.uniform1f(gl.getUniformLocation(this.wormProg, 'uTime'), timeSec);
+
+      for (let wi = 0; wi < state.worms.length; wi++) {
+        const worm = state.worms[wi]!;
+        const count = Math.min(16, worm.points.length);
+        if (count < 2) continue;
+
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (let pi = 0; pi < count; pi++) {
+          const pt = worm.points[pi]!;
+          this.wormPtsBuf[pi * 2] = pt.x;
+          this.wormPtsBuf[pi * 2 + 1] = pt.y;
+          if (pt.x < minX) minX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+        const pad = worm.radiusMm * 3.4 + 4;
+        if (maxY + pad < viewTopMm || minY - pad > viewBotMm) continue;
+
+        gl.uniform1i(gl.getUniformLocation(this.wormProg, 'uPtCount'), count);
+        gl.uniform2fv(gl.getUniformLocation(this.wormProg, 'uPts[0]'), this.wormPtsBuf);
+        gl.uniform1f(gl.getUniformLocation(this.wormProg, 'uRadiusMm'), worm.radiusMm);
+        gl.uniform1f(gl.getUniformLocation(this.wormProg, 'uPhase'), worm.phase);
+        gl.uniform4f(gl.getUniformLocation(this.wormProg, 'uBoundsMm'), minX - pad, minY - pad, maxX + pad, maxY + pad);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
     }
 
     // ===== PASS 6: FOREGROUND GRASS + RAIN + FALLING DROPLETS + SOIL CRUMBS =====
