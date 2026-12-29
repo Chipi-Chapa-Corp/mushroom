@@ -119,6 +119,14 @@ async function bootstrap(): Promise<void> {
   window.addEventListener('pointerdown', unlockAudioOnGesture, { passive: true });
   window.addEventListener('click', unlockAudioOnGesture, { passive: true });
   window.addEventListener('keydown', unlockAudioOnGesture, { passive: true });
+
+  const syncTabVisibility = (): void => {
+    audio.setTabActive(!document.hidden);
+  };
+  document.addEventListener('visibilitychange', syncTabVisibility);
+  window.addEventListener('pagehide', () => audio.setTabActive(false));
+  window.addEventListener('pageshow', syncTabVisibility);
+  syncTabVisibility();
   const preview = parsePreviewConfig();
 
   let state: WorldState;

@@ -28,10 +28,37 @@ export class TerrariumAudio {
   private grassTrack: LoopTrack | null = null;
 
   private muted = false;
+  private tabActive = true;
   private initialized = false;
   private loadingStarted = false;
   private crumbCooldown = 0;
   private onStateChange?: () => void;
+
+  setTabActive(active: boolean): void {
+    if (this.tabActive === active) return;
+    this.tabActive = active;
+    if (!this.ctx || !this.masterGain) return;
+
+    if (!active) {
+      this.masterGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
+      const ctx = this.ctx;
+      window.setTimeout(() => {
+        if (!this.tabActive && ctx.state === 'running') {
+          void ctx.suspend().then(() => this.onStateChange?.()).catch(() => {});
+        }
+      }, 180);
+    } else if (!this.muted) {
+      void this.ctx
+        .resume()
+        .then(() => {
+          if (this.tabActive && !this.muted && this.ctx && this.masterGain) {
+            this.masterGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.14);
+          }
+          this.onStateChange?.();
+        })
+        .catch(() => {});
+    }
+  }
 
   setStateChangeHandler(cb: () => void): void {
     this.onStateChange = cb;
@@ -147,11 +174,12 @@ export class TerrariumAudio {
 
   private applyMasterGain(): void {
     if (!this.ctx || !this.masterGain) return;
-    this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 1.0, this.ctx.currentTime, 0.14);
+    const target = this.muted || !this.tabActive ? 0 : 1.0;
+    this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.14);
   }
 
   update(dt: number, state: AmbientAudioState, timeSec: number): void {
-    if (!this.initialized || !this.ctx || this.ctx.state !== 'running' || this.muted) return;
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running' || this.muted || !this.tabActive) return;
 
     const now = this.ctx.currentTime;
     const sub = clamp(state.depthSubmerge, 0, 1);
