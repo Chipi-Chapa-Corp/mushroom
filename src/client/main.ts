@@ -399,10 +399,9 @@ async function bootstrap(): Promise<void> {
       const mat = geology.materials[cell.idx] as SoilMaterial;
       if (isClick) {
         particles.spawnSoilCrumbs(worldX, worldY, mat, 9, 1.3);
-        audio.playSoilTap(false, 0.75);
+        audio.playSoilTap(false, 0.65);
       } else {
         particles.spawnSoilCrumbs(worldX, worldY, mat, 2, 0.75);
-        audio.playSoilTap(false, 0.32);
       }
     }
 
