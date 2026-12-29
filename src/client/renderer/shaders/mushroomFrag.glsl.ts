@@ -182,7 +182,8 @@ vec2 mapMushroom(vec3 worldP) {
   }
 
   // 5. Crisp 3D Water Droplets perched directly on cap dome curvature
-  if (uDropletCount > 0 && capR > 8.0) {
+  // Fast early-out: only evaluate droplet loop when ray is within 4.5mm of outer cap surface!
+  if (uDropletCount > 0 && capR > 8.0 && dDomeOuter < 4.5 && dDomeOuter > -4.5) {
     for (int i = 0; i < 24; i++) {
       if (i >= uDropletCount) break;
       vec4 dr = uDroplets[i];
@@ -225,13 +226,13 @@ vec3 calcNormal(vec3 p) {
 float calcAO(vec3 pos, vec3 nor) {
   float occ = 0.0;
   float sca = 1.0;
-  for (int i = 0; i < 5; i++) {
-    float h = 0.9 + 2.6 * float(i);
+  for (int i = 0; i < 3; i++) {
+    float h = 1.1 + 3.4 * float(i);
     float d = mapMushroom(pos + h * nor).x;
     occ += (h - d) * sca;
-    sca *= 0.60;
+    sca *= 0.58;
   }
-  return clamp(1.0 - 0.16 * occ, 0.12, 1.0);
+  return clamp(1.0 - 0.17 * occ, 0.14, 1.0);
 }
 
 void main() {
@@ -270,16 +271,16 @@ void main() {
   vec3 hitPos = vec3(0.0);
   float minD = 1e5;
 
-  for (int i = 0; i < 68; i++) {
+  for (int i = 0; i < 52; i++) {
     vec3 pos = ro + rd * t;
     vec2 res = mapMushroom(pos);
     minD = min(minD, res.x);
-    if (res.x < 0.13) {
+    if (res.x < 0.14) {
       hitPos = pos;
       hitMat = res.y;
       break;
     }
-    t += res.x * 0.85;
+    t += res.x * 0.92;
     if (t > tMax) break;
   }
 

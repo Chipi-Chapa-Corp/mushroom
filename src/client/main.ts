@@ -20,6 +20,7 @@ import {
 import {
   SoilMaterial,
   WORLD_DEPTH_MM,
+  WORLD_HALF_WIDTH_MM,
   WORLD_WIDTH_MM,
   type SerializedWorldState,
   type WorldState,
@@ -174,24 +175,72 @@ async function bootstrap(): Promise<void> {
 
   renderer.uploadWorldState(state);
 
-  // Camera scroll state (in mm from top of sky)
-  let scrollTopMm = preview.scrollMm ?? SKY_TOP_MM;
-  let targetScrollTopMm = scrollTopMm;
+  // Smooth inertial camera zoom (1x..5x) + scroll/pan state in world mm
+  const MIN_ZOOM = 1.0;
+  const MAX_ZOOM = 5.0;
+  let zoom = 1.0;
+  let targetZoom = 1.0;
+
+  const getBaseViewSize = (): { w: number; h: number } => {
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const w = clamp(aspect * 360, 310, WORLD_WIDTH_MM);
+    const h = w / Math.max(0.4, aspect);
+    return { w, h };
+  };
+
+  const initView = getBaseViewSize();
+  let centerXMm = 0;
+  let targetCenterXMm = 0;
+  let centerYMm = (preview.scrollMm ?? SKY_TOP_MM) + initView.h * 0.5;
+  let targetCenterYMm = centerYMm;
+
+  const clampCameraTargets = (): void => {
+    const base = getBaseViewSize();
+    const tW = base.w / targetZoom;
+    const tH = base.h / targetZoom;
+    const maxPanX = Math.max(0, WORLD_HALF_WIDTH_MM - tW * 0.5);
+    const minCy = SKY_TOP_MM + tH * 0.5;
+    const maxCy = Math.max(minCy, WORLD_DEPTH_MM - tH * 0.5);
+    targetCenterXMm = clamp(targetCenterXMm, -maxPanX, maxPanX);
+    targetCenterYMm = clamp(targetCenterYMm, minCy, maxCy);
+
+    const cW = base.w / zoom;
+    const cH = base.h / zoom;
+    const curMaxPanX = Math.max(0, WORLD_HALF_WIDTH_MM - cW * 0.5);
+    const curMinCy = SKY_TOP_MM + cH * 0.5;
+    const curMaxCy = Math.max(curMinCy, WORLD_DEPTH_MM - cH * 0.5);
+    centerXMm = clamp(centerXMm, -curMaxPanX, curMaxPanX);
+    centerYMm = clamp(centerYMm, curMinCy, curMaxCy);
+  };
 
   const getCamera = (): CameraView => {
-    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
-    // Keep hero framing ideal on desktop & mobile: ~640mm width on 16:9, ~360mm vertical viewport
-    const viewWidthMm = clamp(aspect * 360, 310, WORLD_WIDTH_MM);
-    const viewHeightMm = viewWidthMm / Math.max(0.4, aspect);
-    const maxTopMm = Math.max(SKY_TOP_MM, WORLD_DEPTH_MM - viewHeightMm);
-    targetScrollTopMm = clamp(targetScrollTopMm, SKY_TOP_MM, maxTopMm);
-    scrollTopMm = clamp(scrollTopMm, SKY_TOP_MM, maxTopMm);
+    clampCameraTargets();
+    const base = getBaseViewSize();
     return {
-      centerXMm: 0,
-      centerYMm: scrollTopMm + viewHeightMm * 0.5,
-      viewWidthMm,
-      viewHeightMm,
+      centerXMm,
+      centerYMm,
+      viewWidthMm: base.w / zoom,
+      viewHeightMm: base.h / zoom,
     };
+  };
+
+  const zoomAtScreenPoint = (factor: number, clientX: number, clientY: number): void => {
+    const nx = clientX / Math.max(1, window.innerWidth) - 0.5;
+    const ny = clientY / Math.max(1, window.innerHeight) - 0.5;
+    const base = getBaseViewSize();
+
+    const prevW = base.w / targetZoom;
+    const prevH = base.h / targetZoom;
+    const anchorWorldX = targetCenterXMm + nx * prevW;
+    const anchorWorldY = targetCenterYMm + ny * prevH;
+
+    targetZoom = clamp(targetZoom * factor, MIN_ZOOM, MAX_ZOOM);
+    const nextW = base.w / targetZoom;
+    const nextH = base.h / targetZoom;
+
+    targetCenterXMm = anchorWorldX - nx * nextW;
+    targetCenterYMm = anchorWorldY - ny * nextH;
+    clampCameraTargets();
   };
 
   const screenToWorldMm = (clientX: number, clientY: number): { x: number; y: number } => {
@@ -213,32 +262,76 @@ async function bootstrap(): Promise<void> {
       canvas.height = h;
     }
     renderer.resize(w, h);
+    clampCameraTargets();
   };
   handleResize();
   window.addEventListener('resize', handleResize);
 
-  // Smooth inertial scrolling (wheel + touch drag + keyboard)
+  // Smooth inertial scrolling + Ctrl+Wheel / trackpad pinch zoom!
   window.addEventListener(
     'wheel',
     (e) => {
       if (infoPanel.isOpen()) return;
       e.preventDefault();
+
+      if (e.ctrlKey || e.metaKey) {
+        // Exponential zoom curve handles both discrete mouse wheels and silky trackpad pinch!
+        const clampedDelta = clamp(e.deltaY, -160, 160);
+        const factor = Math.exp(-clampedDelta * 0.0045);
+        zoomAtScreenPoint(factor, e.clientX, e.clientY);
+        return;
+      }
+
       const cam = getCamera();
-      const mmPerPx = cam.viewHeightMm / Math.max(1, window.innerHeight);
-      targetScrollTopMm += e.deltaY * mmPerPx * 0.92;
+      const mmPerPxY = cam.viewHeightMm / Math.max(1, window.innerHeight);
+      const mmPerPxX = cam.viewWidthMm / Math.max(1, window.innerWidth);
+      if (e.shiftKey) {
+        targetCenterXMm += (e.deltaY + e.deltaX) * mmPerPxX * 0.92;
+      } else {
+        targetCenterYMm += e.deltaY * mmPerPxY * 0.92;
+        if (Math.abs(e.deltaX) > 0.1) {
+          targetCenterXMm += e.deltaX * mmPerPxX * 0.92;
+        }
+      }
+      clampCameraTargets();
     },
     { passive: false },
   );
 
   window.addEventListener('keydown', (e) => {
     if (infoPanel.isOpen()) return;
+
+    if (e.ctrlKey || e.metaKey) {
+      if (e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        zoomAtScreenPoint(1.28, window.innerWidth * 0.5, window.innerHeight * 0.5);
+        return;
+      }
+      if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        zoomAtScreenPoint(1 / 1.28, window.innerWidth * 0.5, window.innerHeight * 0.5);
+        return;
+      }
+      if (e.key === '0') {
+        e.preventDefault();
+        targetZoom = 1.0;
+        targetCenterXMm = 0;
+        clampCameraTargets();
+        return;
+      }
+    }
+
     const cam = getCamera();
-    if (e.key === 'ArrowDown' || e.key === 's') targetScrollTopMm += 55;
-    else if (e.key === 'ArrowUp' || e.key === 'w') targetScrollTopMm -= 55;
-    else if (e.key === 'PageDown' || e.key === ' ') targetScrollTopMm += cam.viewHeightMm * 0.72;
-    else if (e.key === 'PageUp') targetScrollTopMm -= cam.viewHeightMm * 0.72;
-    else if (e.key === 'Home') targetScrollTopMm = SKY_TOP_MM;
-    else if (e.key === 'End') targetScrollTopMm = WORLD_DEPTH_MM;
+    const step = 55 / zoom;
+    if (e.key === 'ArrowDown' || e.key === 's') targetCenterYMm += step;
+    else if (e.key === 'ArrowUp' || e.key === 'w') targetCenterYMm -= step;
+    else if (e.key === 'ArrowRight' || e.key === 'd') targetCenterXMm += step;
+    else if (e.key === 'ArrowLeft' || e.key === 'a') targetCenterXMm -= step;
+    else if (e.key === 'PageDown' || e.key === ' ') targetCenterYMm += cam.viewHeightMm * 0.72;
+    else if (e.key === 'PageUp') targetCenterYMm -= cam.viewHeightMm * 0.72;
+    else if (e.key === 'Home') targetCenterYMm = SKY_TOP_MM;
+    else if (e.key === 'End') targetCenterYMm = WORLD_DEPTH_MM;
+    clampCameraTargets();
   });
 
   // Mouse cursor tracking for realistic grass parting (explicitly does NOT disturb mushroom on hover!)
@@ -249,11 +342,15 @@ async function bootstrap(): Promise<void> {
   let cursorVelY = 0;
   let lastCursorTime = performance.now();
 
-  // Touch drag scrolling + tap detection
-  let touchDragging = false;
-  let touchStartY = 0;
-  let touchLastY = 0;
-  let touchMoved = false;
+  // Panning (drag when zoomed in or touch drag) + 2-finger pinch zoom
+  const activeTouches = new Map<number, { x: number; y: number }>();
+  let prevPinchDist = 0;
+  let dragging = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragLastX = 0;
+  let dragLastY = 0;
+  let dragMoved = false;
 
   // Mushroom click-to-shake damped 2-mode flexural spring physics
   let wobbleAngle = 0;
@@ -327,6 +424,22 @@ async function bootstrap(): Promise<void> {
   let crumbMoveAcc = 0;
 
   canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch' && activeTouches.has(e.pointerId)) {
+      activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activeTouches.size === 2) {
+        const pts = [...activeTouches.values()];
+        const a = pts[0]!;
+        const b = pts[1]!;
+        const dist = Math.hypot(b.x - a.x, b.y - a.y);
+        if (prevPinchDist > 10 && dist > 10) {
+          zoomAtScreenPoint(dist / prevPinchDist, (a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+        }
+        prevPinchDist = dist;
+        dragMoved = true;
+        return;
+      }
+    }
+
     const pos = screenToWorldMm(e.clientX, e.clientY);
     const now = performance.now();
     const dt = Math.max(0.004, (now - lastCursorTime) / 1000);
@@ -335,7 +448,7 @@ async function bootstrap(): Promise<void> {
       cursorVelY = (pos.y - cursorWorldY) / dt;
       const moveDist = Math.hypot(pos.x - cursorWorldX, pos.y - cursorWorldY);
       crumbMoveAcc += moveDist;
-      if (crumbMoveAcc > 14 && !infoPanel.isOpen()) {
+      if (crumbMoveAcc > 14 && !dragging && !infoPanel.isOpen()) {
         crumbMoveAcc = 0;
         disturbUndergroundAt(pos.x, pos.y, false);
       }
@@ -345,54 +458,80 @@ async function bootstrap(): Promise<void> {
     cursorActive = true;
     lastCursorTime = now;
 
-    if (touchDragging && e.pointerType === 'touch') {
-      const dy = e.clientY - touchLastY;
-      touchLastY = e.clientY;
-      if (Math.abs(e.clientY - touchStartY) > 6) touchMoved = true;
-      const cam = getCamera();
-      const mmPerPx = cam.viewHeightMm / Math.max(1, window.innerHeight);
-      targetScrollTopMm -= dy * mmPerPx * 1.15;
+    if (dragging && (e.pointerType === 'touch' || zoom > 1.02)) {
+      const dx = e.clientX - dragLastX;
+      const dy = e.clientY - dragLastY;
+      dragLastX = e.clientX;
+      dragLastY = e.clientY;
+      if (Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY) > 6) {
+        dragMoved = true;
+      }
+      if (dragMoved) {
+        const cam = getCamera();
+        const mmPerPxX = cam.viewWidthMm / Math.max(1, window.innerWidth);
+        const mmPerPxY = cam.viewHeightMm / Math.max(1, window.innerHeight);
+        targetCenterXMm -= dx * mmPerPxX;
+        targetCenterYMm -= dy * mmPerPxY;
+        clampCameraTargets();
+      }
     }
 
-    canvas.style.cursor = hitTestMushroom(pos.x, pos.y) ? 'pointer' : 'default';
+    if (dragging && dragMoved && zoom > 1.02) {
+      canvas.style.cursor = 'grabbing';
+    } else if (hitTestMushroom(pos.x, pos.y)) {
+      canvas.style.cursor = 'pointer';
+    } else if (zoom > 1.02) {
+      canvas.style.cursor = 'grab';
+    } else {
+      canvas.style.cursor = 'default';
+    }
   });
 
   canvas.addEventListener('pointerleave', () => {
     cursorActive = false;
     cursorVelX = 0;
     cursorVelY = 0;
+    dragging = false;
   });
 
   canvas.addEventListener('pointerdown', (e) => {
     if (infoPanel.isOpen()) return;
     if (e.pointerType === 'touch') {
-      touchDragging = true;
-      touchStartY = e.clientY;
-      touchLastY = e.clientY;
-      touchMoved = false;
-    }
-    const pos = screenToWorldMm(e.clientX, e.clientY);
-    if (e.pointerType !== 'touch') {
-      if (hitTestMushroom(pos.x, pos.y)) {
-        triggerMushroomShake(pos.x);
-      } else {
-        disturbUndergroundAt(pos.x, pos.y, true);
+      activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activeTouches.size === 2) {
+        const pts = [...activeTouches.values()];
+        prevPinchDist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
       }
     }
+    dragging = true;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    dragLastX = e.clientX;
+    dragLastY = e.clientY;
+    dragMoved = false;
   });
 
   canvas.addEventListener('pointerup', (e) => {
     if (e.pointerType === 'touch') {
-      const pos = screenToWorldMm(e.clientX, e.clientY);
-      if (!touchMoved) {
-        if (hitTestMushroom(pos.x, pos.y)) {
-          triggerMushroomShake(pos.x);
-        } else {
-          disturbUndergroundAt(pos.x, pos.y, true);
-        }
-      }
-      touchDragging = false;
+      activeTouches.delete(e.pointerId);
+      if (activeTouches.size < 2) prevPinchDist = 0;
     }
+    const wasDragging = dragging;
+    dragging = false;
+    if (!wasDragging || dragMoved || infoPanel.isOpen()) return;
+
+    const pos = screenToWorldMm(e.clientX, e.clientY);
+    if (hitTestMushroom(pos.x, pos.y)) {
+      triggerMushroomShake(pos.x);
+    } else {
+      disturbUndergroundAt(pos.x, pos.y, true);
+    }
+  });
+
+  canvas.addEventListener('pointercancel', (e) => {
+    activeTouches.delete(e.pointerId);
+    if (activeTouches.size < 2) prevPinchDist = 0;
+    dragging = false;
   });
 
   // Live WebSocket stream to keep all viewers synced to the persistent server livestream
@@ -442,8 +581,11 @@ async function bootstrap(): Promise<void> {
     const dt = clamp((nowPerfMs - prevFrameMs) / 1000, 0.001, 0.05);
     prevFrameMs = nowPerfMs;
 
-    // Smooth camera scroll easing
-    scrollTopMm += (targetScrollTopMm - scrollTopMm) * clamp(dt * 10.5, 0, 1);
+    // Smooth inertial zoom + pan easing (zero jitter, constant GPU cost!)
+    const ease = clamp(dt * 12.0, 0, 1);
+    zoom += (targetZoom - zoom) * ease;
+    centerXMm += (targetCenterXMm - centerXMm) * ease;
+    centerYMm += (targetCenterYMm - centerYMm) * ease;
     const cam = getCamera();
 
     // Decay cursor velocity gently when mouse stops moving

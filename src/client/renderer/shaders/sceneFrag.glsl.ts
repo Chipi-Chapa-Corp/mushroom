@@ -91,7 +91,7 @@ vec3 renderSkyAndForest(vec2 worldMm, float surfY) {
   // Isotropic millimeter sky coordinates (zero aspect distortion for Sun, Moon, bokeh!)
   float skyH = 215.0;
   float sy = clamp((surfY - worldMm.y) / skyH, 0.0, 1.35);
-  float sx = worldMm.x / max(uViewSizeMm.x, 420.0) + 0.5;
+  float sx = worldMm.x / WORLD_W + 0.5;
 
   float rainDim = clamp(uRainIntensity * 0.24, 0.0, 0.58);
   float overcast = clamp(uCloudCover * 0.72 + rainDim * 0.48, 0.0, 0.92);
@@ -130,7 +130,7 @@ vec3 renderSkyAndForest(vec2 worldMm, float surfY) {
 
   // Real visible Sun in isotropic mm coordinates (100% circular!)
   vec2 sunWorldMm = vec2(
-    (uSunSkyPos.x - 0.5) * min(uViewSizeMm.x, 580.0),
+    (uSunSkyPos.x - 0.5) * 560.0,
     surfY - clamp(uSunSkyPos.y, 0.30, 0.86) * skyH
   );
   float sunDistMm = length(worldMm - sunWorldMm);
@@ -148,7 +148,7 @@ vec3 renderSkyAndForest(vec2 worldMm, float surfY) {
   // Real visible cratered Moon in isotropic mm coordinates (100% circular, accurate Czech lunar phase!)
   float moonVis = smoothstep(-5.0, 2.0, uMoonAltDeg) * (1.0 - uDaylight * 0.78);
   vec2 moonWorldMm = vec2(
-    (uMoonSkyPos.x - 0.5) * min(uViewSizeMm.x, 560.0),
+    (uMoonSkyPos.x - 0.5) * 540.0,
     surfY - clamp(max(uMoonSkyPos.y, 0.74), 0.68, 0.86) * skyH
   );
   if (moonVis > 0.01) {
@@ -352,8 +352,10 @@ vec3 renderSoil(vec2 worldMm, float surfY) {
   ) - 0.5) * vec2(58.0, 44.0);
   vec2 sp = vec2(worldMm.x + warp.x, depth + warp.y);
 
-  // Multi-scale photographic earth micro-grain (ZERO Voronoi mud-crack tiles!)
-  float grainFine = noise(worldMm * 1.95);
+  // Multi-scale photographic earth micro-grain (with ultra-fine macro quartz grit visible on 2x-5x zoom!)
+  float macroZoomFactor = smoothstep(520.0, 140.0, uViewSizeMm.x);
+  float grainUltra = noise(worldMm * 6.4);
+  float grainFine = mix(noise(worldMm * 1.95), noise(worldMm * 1.95) * 0.65 + grainUltra * 0.35, macroZoomFactor);
   float grainMed = noise(worldMm * 0.62 + 4.3);
   float grainCoarse = fbm3(worldMm * 0.14);
   float clodMottle = fbm(worldMm * 0.042 + vec2(2.7, 9.1));
