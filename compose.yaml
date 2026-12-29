@@ -41,7 +41,7 @@ services:
       TS_AUTH_ONCE: "true"
       TS_ACCEPT_DNS: "false"
       TS_USERSPACE: "true"
-      TS_BOOT_TIMEOUT: 10m
+      TS_BOOT_TIMEOUT: 24h
       TS_STATE_DIR: /var/lib/tailscale
       TS_SOCKET: /var/run/tailscale/tailscaled.sock
       TS_SERVE_CONFIG: /etc/tailscale/serve.json
