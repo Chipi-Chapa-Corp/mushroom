@@ -93,7 +93,7 @@ float grainDots(vec2 p, float density, float minR, float maxR) {
   vec2 off = (hash22(cell + 89.1) - 0.5) * 0.55;
   float r = mix(minR, maxR, rnd.y);
   float d = length(loc - off);
-  float aa = max(pxCell * 0.75, r * 0.28);
+  float aa = max(pxCell * 0.85, r * 0.45);
   return (1.0 - smoothstep(max(0.0, r - aa), r + aa, d)) * vis;
 }
 
@@ -423,8 +423,8 @@ vec3 renderSoil(vec2 worldMm, float surfY) {
   // A-Horizon Topsoil Loam: rich Czech cambisol umber with fine quartz silt & organic crumbs
   vec3 loamCol = mix(vec3(0.135, 0.088, 0.054), vec3(0.225, 0.150, 0.092), clodMottle * 0.55 + strataWave * 0.45);
   loamCol *= 0.84 + 0.24 * grainCoarse + 0.14 * grainFine;
-  loamCol = mix(loamCol, vec3(0.06, 0.042, 0.028), darkHumusSpeck * 0.38);
-  loamCol = mix(loamCol, vec3(0.36, 0.29, 0.21), microPebble * 0.42);
+  loamCol = mix(loamCol, vec3(0.06, 0.042, 0.028), darkHumusSpeck * 0.24);
+  loamCol = mix(loamCol, vec3(0.36, 0.29, 0.21), microPebble * 0.22);
 
   // Golden-Ochre Quartz Sand Lenses: warm realistic mineral sand (NOT chalk white!), sparkling fine grains on zoom
   float sandRipple = 0.5 + 0.5 * sin(worldMm.y * 0.26 + worldMm.x * 0.05 + strataWave * 4.5);

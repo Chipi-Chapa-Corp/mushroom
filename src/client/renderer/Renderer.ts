@@ -1,4 +1,9 @@
 import { sampleSurfaceY, type GeologyProfile } from '../../shared/geology';
+import {
+  buildMyceliumStrands,
+  MAX_MYCELIUM_STRANDS,
+  STRAND_FLOATS,
+} from '../../shared/myceliumNetwork';
 import { clamp, lerp } from '../../shared/noise';
 import {
   GRID_H,
@@ -33,7 +38,6 @@ import {
 import { SCENE_FRAG } from './shaders/sceneFrag.glsl';
 import { WORM_FRAG } from './shaders/wormShader';
 
-const MAX_MYCELIUM_SEGMENTS = 3000;
 const MAX_GRASS_BLADES = 460;
 const MAX_WEATHER_PARTICLES = 600;
 
@@ -78,8 +82,9 @@ export class TerrariumRenderer {
 
   private readonly myceliumVao: WebGLVertexArrayObject;
   private readonly myceliumInstBuf: WebGLBuffer;
-  private readonly myceliumData = new Float32Array(MAX_MYCELIUM_SEGMENTS * 12);
+  private readonly myceliumData = new Float32Array(MAX_MYCELIUM_STRANDS * STRAND_FLOATS);
   private myceliumCount = 0;
+  private readonly geology: GeologyProfile;
 
   private readonly wormPtsBuf = new Float32Array(16 * 2);
 
@@ -114,6 +119,7 @@ export class TerrariumRenderer {
     }
     this.gl = gl;
     this.useHalfFloat = Boolean(gl.getExtension('EXT_color_buffer_float'));
+    this.geology = geology;
     this.seed = geology.seed;
     this.surfaceAtZeroMm = sampleSurfaceY(0, geology.seed);
 
@@ -167,7 +173,7 @@ export class TerrariumRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
     gl.bufferData(gl.ARRAY_BUFFER, this.myceliumData.byteLength, gl.DYNAMIC_DRAW);
 
-    const stride = 12 * 4;
+    const stride = STRAND_FLOATS * 4;
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.FLOAT, false, stride, 0);
     gl.vertexAttribDivisor(1, 1);
@@ -179,6 +185,10 @@ export class TerrariumRenderer {
     gl.enableVertexAttribArray(3);
     gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 32);
     gl.vertexAttribDivisor(3, 1);
+
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 4, gl.FLOAT, false, stride, 48);
+    gl.vertexAttribDivisor(4, 1);
 
     gl.bindVertexArray(null);
     return { vao, instBuf };
@@ -292,47 +302,12 @@ export class TerrariumRenderer {
 
     if (!uploadNodes) return;
 
-    // 2. Mycelium segment instances (draw decaying first, then alive so live cords layer crisply on top)
-    const nodeById = new Map<number, (typeof state.nodes)[number]>();
-    for (let i = 0; i < state.nodes.length; i++) {
-      const n = state.nodes[i]!;
-      nodeById.set(n.id, n);
-    }
-
-    let segIdx = 0;
-    for (let pass = 0; pass < 2; pass++) {
-      const wantAlive = pass === 1;
-      for (let i = 0; i < state.nodes.length; i++) {
-        if (segIdx >= MAX_MYCELIUM_SEGMENTS) break;
-        const n = state.nodes[i]!;
-        if (n.alive !== wantAlive || n.parentId < 0) continue;
-        const p = nodeById.get(n.parentId);
-        if (!p) continue;
-        // If parent is alive while child was chewed/severed, show a tiny bitten gap!
-        const gapFrac = p.alive && !n.alive ? 0.28 : 0;
-        const x0 = lerp(p.x, n.x, gapFrac);
-        const y0 = lerp(p.y, n.y, gapFrac);
-
-        const off = segIdx * 12;
-        this.myceliumData[off] = x0;
-        this.myceliumData[off + 1] = y0;
-        this.myceliumData[off + 2] = n.x;
-        this.myceliumData[off + 3] = n.y;
-        this.myceliumData[off + 4] = p.radius;
-        this.myceliumData[off + 5] = n.radius;
-        this.myceliumData[off + 6] = n.alive ? 1 : 0;
-        this.myceliumData[off + 7] = n.decayProgress;
-        this.myceliumData[off + 8] = n.waterFlow;
-        this.myceliumData[off + 9] = p.cumulativeLength;
-        this.myceliumData[off + 10] = n.cumulativeLength;
-        this.myceliumData[off + 11] = n.isTip ? 1 : 0;
-        segIdx++;
-      }
-    }
-    this.myceliumCount = segIdx;
-    if (segIdx > 0) {
+    // 2. Seamless C1 Bezier cords + biological anastomoses + fine branching hyphal fans
+    const strandCount = buildMyceliumStrands(state, this.geology, this.myceliumData, MAX_MYCELIUM_STRANDS);
+    this.myceliumCount = strandCount;
+    if (strandCount > 0) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.myceliumInstBuf);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.myceliumData.subarray(0, segIdx * 12));
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.myceliumData.subarray(0, strandCount * STRAND_FLOATS));
     }
   }
 
@@ -475,7 +450,7 @@ export class TerrariumRenderer {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    // ===== PASS 4: UNDERGROUND MYCELIUM / ROOT NETWORK =====
+    // ===== PASS 4: UNDERGROUND MYCELIUM (0: soil AO underlayer, 1: hyphal web & anastomoses, 2: C1 cords) =====
     if (this.myceliumCount > 0 && viewBotMm > -15) {
       gl.useProgram(this.myceliumProg);
       gl.bindVertexArray(this.myceliumVao);
@@ -484,9 +459,15 @@ export class TerrariumRenderer {
       gl.uniform1i(gl.getUniformLocation(this.myceliumProg, 'uSurfaceTex'), 0);
       gl.uniform2f(gl.getUniformLocation(this.myceliumProg, 'uCameraCenterMm'), camera.centerXMm, camera.centerYMm);
       gl.uniform2f(gl.getUniformLocation(this.myceliumProg, 'uViewSizeMm'), camera.viewWidthMm, camera.viewHeightMm);
+      gl.uniform2f(gl.getUniformLocation(this.myceliumProg, 'uResolution'), w, h);
       gl.uniform1f(gl.getUniformLocation(this.myceliumProg, 'uTime'), timeSec);
       gl.uniform1f(gl.getUniformLocation(this.myceliumProg, 'uDaylight'), day);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.myceliumCount);
+
+      const passLoc = gl.getUniformLocation(this.myceliumProg, 'uPass');
+      for (let mPass = 0; mPass < 3; mPass++) {
+        gl.uniform1i(passLoc, mPass);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.myceliumCount);
+      }
     }
 
     // ===== PASS 5: SEAMLESS 3D SPLINE-TUBE EARTHWORMS =====

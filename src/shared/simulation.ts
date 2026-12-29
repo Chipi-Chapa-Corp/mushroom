@@ -450,9 +450,9 @@ function stepWaterUptakeAndTransport(
     const n = nodes[i]!;
     if (!n.alive) continue;
     const targetRadius = clamp(
-      0.24 + Math.pow(Math.max(0, n.waterFlow) * 32, 0.36) * 0.55 + (n.branchOrder === 0 ? 0.22 : 0),
-      0.22,
-      2.35,
+      0.18 + Math.pow(Math.max(0, n.waterFlow) * 28, 0.35) * 0.42 + (n.branchOrder === 0 ? 0.14 : 0),
+      0.16,
+      1.45,
     );
     if (targetRadius > n.radius) {
       n.radius = lerp(n.radius, targetRadius, thickenStep);
@@ -545,11 +545,15 @@ function stepMyceliumGrowth(
     let gx = (mR - mL) * 2.2 + (fR - fL) * 3.0;
     let gy = (mD - mU) * 2.2 + (fD - fU) * 3.0;
 
-    // Geotropism + gentle lateral spread away from x=0
-    const spreadBias = tip.x === 0 ? (rng() - 0.5) * 0.3 : Math.sign(tip.x) * (tip.branchOrder === 0 ? 0.16 : 0.24);
-    const geoBias = tip.branchOrder === 0 ? 0.72 : tip.branchOrder === 1 ? 0.34 : 0.14;
-    gx += spreadBias + (rng() - 0.5) * 0.52;
-    gy += geoBias + (rng() - 0.5) * 0.36;
+    // Real Agaricus mycelium fans laterally across rich humus while exploratory cords probe deeper
+    const depthBelowSurf = tip.y - sampleSurfaceY(tip.x, geology.seed);
+    const inHumus = depthBelowSurf < 70;
+    const spreadBase = tip.branchOrder === 0 ? (inHumus ? 0.38 : 0.24) : (inHumus ? 0.48 : 0.32);
+    const spreadBias = tip.x === 0 ? (rng() - 0.5) * 0.5 : Math.sign(tip.x) * spreadBase;
+    const geoBias =
+      tip.branchOrder === 0 ? (inHumus ? 0.34 : 0.52) : tip.branchOrder === 1 ? (inHumus ? 0.14 : 0.24) : 0.08;
+    gx += spreadBias + (rng() - 0.5) * 0.62;
+    gy += geoBias + (rng() - 0.5) * 0.42;
 
     let dirX = tip.dirX * 0.72 + gx * 0.34;
     let dirY = tip.dirY * 0.72 + gy * 0.34;
@@ -665,8 +669,8 @@ function stepMyceliumGrowth(
 
     // Organic bifurcation: much richer branching in humus, moist loam, and fertilized zones!
     const branchChance =
-      (0.24 + f * 0.45 + (mat === SoilMaterial.Humus ? 0.16 : mat === SoilMaterial.Loam ? 0.1 : 0)) *
-      (tip.branchOrder < 3 ? 1 : 0.25) *
+      (0.30 + f * 0.45 + (mat === SoilMaterial.Humus ? 0.22 : mat === SoilMaterial.Loam ? 0.12 : 0)) *
+      (tip.branchOrder < 3 ? 1 : 0.28) *
       (activeTipCount < MAX_ACTIVE_TIPS ? 1 : 0.08);
 
     if (
