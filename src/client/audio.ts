@@ -28,31 +28,42 @@ export class TerrariumAudio {
   private grassTrack: LoopTrack | null = null;
 
   private muted = false;
-  private unlocked = false;
+  private initialized = false;
   private loadingStarted = false;
   private crumbCooldown = 0;
+  private onStateChange?: () => void;
+
+  setStateChangeHandler(cb: () => void): void {
+    this.onStateChange = cb;
+  }
 
   isMuted(): boolean {
     return this.muted;
   }
 
-  isUnlocked(): boolean {
-    return this.unlocked;
+  isRunning(): boolean {
+    return this.ctx !== null && this.ctx.state === 'running';
   }
 
   toggleMute(): boolean {
+    if (!this.isRunning() && !this.muted) {
+      // First click on the button while browser holds AudioContext suspended: resume instead of muting!
+      this.unlock();
+      return false;
+    }
     this.muted = !this.muted;
-    if (!this.unlocked && !this.muted) {
+    if (!this.muted) {
       this.unlock();
     }
     this.applyMasterGain();
+    this.onStateChange?.();
     return this.muted;
   }
 
   unlock(): void {
-    if (this.unlocked) {
-      if (this.ctx && this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+    if (this.initialized && this.ctx) {
+      if (this.ctx.state !== 'running') {
+        void this.ctx.resume().then(() => this.onStateChange?.()).catch(() => {});
       }
       return;
     }
@@ -64,9 +75,10 @@ export class TerrariumAudio {
 
     const ctx = new AudioCtx();
     this.ctx = ctx;
+    ctx.addEventListener('statechange', () => this.onStateChange?.());
 
     const master = ctx.createGain();
-    master.gain.value = this.muted ? 0 : 0.85;
+    master.gain.value = this.muted ? 0 : 1.0;
     master.connect(ctx.destination);
     this.masterGain = master;
 
@@ -96,10 +108,8 @@ export class TerrariumAudio {
     this.dayTrack = makeTrack('/audio/day.mp3');
     this.grassTrack = makeTrack('/audio/grass.mp3');
 
-    this.unlocked = true;
-    if (ctx.state === 'suspended') {
-      void ctx.resume();
-    }
+    this.initialized = true;
+    void ctx.resume().then(() => this.onStateChange?.()).catch(() => {});
 
     if (!this.loadingStarted) {
       this.loadingStarted = true;
@@ -137,11 +147,11 @@ export class TerrariumAudio {
 
   private applyMasterGain(): void {
     if (!this.ctx || !this.masterGain) return;
-    this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.85, this.ctx.currentTime, 0.14);
+    this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 1.0, this.ctx.currentTime, 0.14);
   }
 
   update(dt: number, state: AmbientAudioState, timeSec: number): void {
-    if (!this.unlocked || !this.ctx || this.ctx.state !== 'running' || this.muted) return;
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running' || this.muted) return;
 
     const now = this.ctx.currentTime;
     const sub = clamp(state.depthSubmerge, 0, 1);
@@ -149,32 +159,31 @@ export class TerrariumAudio {
     // Muffle surface nature naturally under the soil cross-section (18 kHz -> 240 Hz, volume 1.0 -> 0.30)
     const cutoff = 240 + Math.pow(1 - sub, 2.2) * 17760;
     this.surfaceFilter?.frequency.setTargetAtTime(cutoff, now, 0.18);
-    this.surfaceGain?.gain.setTargetAtTime(1.0 - sub * 0.70, now, 0.22);
+    this.surfaceGain?.gain.setTargetAtTime(1.0 - sub * 0.68, now, 0.22);
 
-    // Gentle living breathing modulation so loops feel alive and never static
     const breath = 0.94 + 0.06 * Math.sin(timeSec * 0.27);
 
-    // 1. Real Czech rain (Calm rain field recording)
+    // 1. Real Czech rain (Calm rain, normalized -20 LUFS -> clear cozy ambient level)
     const isRaining = state.rainIntensity > 0.02;
     const rainTarget = isRaining
-      ? clamp(0.32 + state.rainIntensity * 0.055, 0.32, 0.58) * breath
+      ? clamp(0.64 + state.rainIntensity * 0.08, 0.64, 0.96) * breath
       : 0;
-    this.rainTrack?.gain.gain.setTargetAtTime(rainTarget, now, 0.5);
+    this.rainTrack?.gain.gain.setTargetAtTime(rainTarget, now, 0.45);
 
-    // 2. Real night crickets choir (gentle balance: softer when raining so rain & crickets complement each other)
+    // 2. Real night crickets choir (clearly audible alongside gentle rain, leads on dry nights)
     const nightVis = clamp(1 - state.daylight * 2.2, 0, 1);
-    const rainDuck = isRaining ? 0.48 : 1.0;
-    const nightTarget = nightVis * 0.34 * rainDuck * breath;
-    this.nightTrack?.gain.gain.setTargetAtTime(nightTarget, now, 0.6);
+    const rainDuck = isRaining ? 0.56 : 1.0;
+    const nightTarget = nightVis * 0.68 * rainDuck * breath;
+    this.nightTrack?.gain.gain.setTargetAtTime(nightTarget, now, 0.5);
 
-    // 3. Real daytime forest birdsong & light breeze
+    // 3. Real daytime forest birdsong & breeze
     const dayVis = clamp((state.daylight - 0.12) * 1.4, 0, 1);
-    const dayTarget = dayVis * 0.32 * (isRaining ? 0.42 : 1.0) * breath;
-    this.dayTrack?.gain.gain.setTargetAtTime(dayTarget, now, 0.6);
+    const dayTarget = dayVis * 0.64 * (isRaining ? 0.45 : 1.0) * breath;
+    this.dayTrack?.gain.gain.setTargetAtTime(dayTarget, now, 0.5);
 
-    // 4. Real rustling leaves/grass triggered smoothly by cursor brushing the grass!
+    // 4. Real rustling leaves/grass triggered smoothly by cursor brushing the grass
     const rustle = Math.pow(clamp(state.grassRustle, 0, 1), 1.15);
-    const grassTarget = rustle * 0.36 * (1 - sub * 0.85);
+    const grassTarget = rustle * 0.55 * (1 - sub * 0.85);
     this.grassTrack?.gain.gain.setTargetAtTime(grassTarget, now, 0.075);
     if (this.grassTrack?.source) {
       this.grassTrack.source.playbackRate.setTargetAtTime(0.92 + rustle * 0.22, now, 0.1);

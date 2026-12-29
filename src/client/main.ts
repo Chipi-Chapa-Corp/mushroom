@@ -95,25 +95,30 @@ async function bootstrap(): Promise<void> {
   const audio = new TerrariumAudio();
 
   const updateSoundBtn = (): void => {
+    const running = audio.isRunning();
     soundBtn.classList.toggle('muted', audio.isMuted());
-    soundBtn.classList.toggle('active', audio.isUnlocked() && !audio.isMuted());
-    soundBtn.textContent = audio.isMuted() ? 'muted' : 'sound';
+    soundBtn.classList.toggle('active', running && !audio.isMuted());
+    soundBtn.textContent = audio.isMuted() ? 'muted' : running ? 'sound' : 'sound off';
   };
+  audio.setStateChangeHandler(updateSoundBtn);
+  updateSoundBtn();
+
   soundBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     audio.toggleMute();
     updateSoundBtn();
   });
 
-  const unlockAudioOnce = (): void => {
-    if (!audio.isUnlocked() && !audio.isMuted()) {
+  // Only genuine user-activation gestures unlock AudioContext (never wheel, which leaves ctx suspended!)
+  const unlockAudioOnGesture = (): void => {
+    if (!audio.isRunning() && !audio.isMuted()) {
       audio.unlock();
       updateSoundBtn();
     }
   };
-  window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
-  window.addEventListener('wheel', unlockAudioOnce, { passive: true });
-  window.addEventListener('keydown', unlockAudioOnce, { passive: true });
+  window.addEventListener('pointerdown', unlockAudioOnGesture, { passive: true });
+  window.addEventListener('click', unlockAudioOnGesture, { passive: true });
+  window.addEventListener('keydown', unlockAudioOnGesture, { passive: true });
   const preview = parsePreviewConfig();
 
   let state: WorldState;
