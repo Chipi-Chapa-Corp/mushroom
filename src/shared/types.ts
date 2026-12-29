@@ -69,6 +69,11 @@ export interface Worm {
   heading: number;
   speedMmPerSec: number;
   radiusMm: number;
+  segLenMm?: number;
+  toneHue?: number;      // -1..1 (pale greyish-rose -> rosy terracotta -> deep crimson-brown)
+  toneDarkness?: number; // 0..1 (light translucent -> rich deep burgundy/copper)
+  pauseSec?: number;
+  maxRootsToEat?: number;
   phase: number;
   state: 'entering' | 'foraging' | 'exiting';
   ageSec: number;

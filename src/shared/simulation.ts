@@ -903,18 +903,74 @@ function severSubtree(state: WorldState, rootNodeId: number): number {
 function spawnWorm(state: WorldState, geology: GeologyProfile, rng: () => number): void {
   const fromLeft = rng() < 0.5;
   const startX = fromLeft ? -WORLD_HALF_WIDTH_MM + 8 : WORLD_HALF_WIDTH_MM - 8;
-  const startY = 85 + rng() * 540;
-  if (queryRockCollision(geology, startX, startY, 6).hit) return;
+
+  // Pick a natural Czech forest earthworm morph: thin juvenile, classic terracotta, deep crimson, pale clay, or rare thick giant
+  const morphRoll = rng();
+  let radiusMm: number;
+  let segLenMm: number;
+  let speedMmPerSec: number;
+  let toneHue: number;
+  let toneDarkness: number;
+  let minDepth: number;
+  let maxDepth: number;
+
+  if (morphRoll < 0.24) {
+    // Thin nimble pale-pink juvenile in upper humus/loam
+    radiusMm = 1.45 + rng() * 0.55;
+    segLenMm = 2.6 + rng() * 0.6;
+    speedMmPerSec = 0.85 + rng() * 0.45;
+    toneHue = -0.35 + rng() * 0.35;
+    toneDarkness = 0.1 + rng() * 0.22;
+    minDepth = 55;
+    maxDepth = 260;
+  } else if (morphRoll < 0.54) {
+    // Classic rosy-terracotta Lumbricus terrestris
+    radiusMm = 2.2 + rng() * 0.9;
+    segLenMm = 3.5 + rng() * 0.7;
+    speedMmPerSec = 0.65 + rng() * 0.38;
+    toneHue = -0.1 + rng() * 0.3;
+    toneDarkness = 0.35 + rng() * 0.28;
+    minDepth = 75;
+    maxDepth = 480;
+  } else if (morphRoll < 0.76) {
+    // Deep crimson-burgundy forest leaf-litter worm (Lumbricus rubellus)
+    radiusMm = 1.9 + rng() * 0.85;
+    segLenMm = 3.2 + rng() * 0.6;
+    speedMmPerSec = 0.7 + rng() * 0.4;
+    toneHue = 0.45 + rng() * 0.45;
+    toneDarkness = 0.62 + rng() * 0.32;
+    minDepth = 65;
+    maxDepth = 380;
+  } else if (morphRoll < 0.91) {
+    // Pale grey-rose clay/subsoil worm (Aporrectodea caliginosa)
+    radiusMm = 1.8 + rng() * 0.75;
+    segLenMm = 3.4 + rng() * 0.8;
+    speedMmPerSec = 0.55 + rng() * 0.32;
+    toneHue = -0.85 + rng() * 0.35;
+    toneDarkness = 0.08 + rng() * 0.2;
+    minDepth = 220;
+    maxDepth = 720;
+  } else {
+    // Rare thick copper-brown veteran giant!
+    radiusMm = 3.4 + rng() * 0.85;
+    segLenMm = 4.4 + rng() * 0.8;
+    speedMmPerSec = 0.45 + rng() * 0.25;
+    toneHue = 0.25 + rng() * 0.4;
+    toneDarkness = 0.52 + rng() * 0.3;
+    minDepth = 140;
+    maxDepth = 640;
+  }
+
+  const startY = minDepth + rng() * (maxDepth - minDepth);
+  if (queryRockCollision(geology, startX, startY, radiusMm + 3).hit) return;
 
   const heading = fromLeft ? (rng() - 0.5) * 0.5 : Math.PI + (rng() - 0.5) * 0.5;
-  const radiusMm = 2.4 + rng() * 1.1;
   const segCount = 14;
-  const segLen = 3.8;
   const points = [];
   for (let i = 0; i < segCount; i++) {
     points.push({
-      x: startX - Math.cos(heading) * i * segLen,
-      y: startY - Math.sin(heading) * i * segLen,
+      x: startX - Math.cos(heading) * i * segLenMm,
+      y: startY - Math.sin(heading) * i * segLenMm,
     });
   }
 
@@ -922,15 +978,20 @@ function spawnWorm(state: WorldState, geology: GeologyProfile, rng: () => number
     id: state.nextWormId++,
     points,
     heading,
-    speedMmPerSec: 1.5 + rng() * 1.1,
+    speedMmPerSec,
     radiusMm,
+    segLenMm,
+    toneHue,
+    toneDarkness,
+    pauseSec: 0,
+    maxRootsToEat: rng() < 0.65 ? 1 : 2,
     phase: rng() * Math.PI * 2,
     state: 'entering',
     ageSec: 0,
-    maxLifeSec: 160 + rng() * 220,
+    maxLifeSec: 180 + rng() * 160,
     rootsEaten: 0,
     lengthCarvedMm: 0,
-    targetDepthMm: 60 + rng() * 480,
+    targetDepthMm: minDepth + rng() * (maxDepth - minDepth),
   });
   state.counters.totalWormVisits++;
 }
@@ -943,32 +1004,43 @@ function stepWormsAndDecay(
 ): void {
   const { worms, burrow, nodes, fertilizer, moisture, weather } = state;
 
-  // Periodic natural earthworm emergence (more frequent during/after Czech rain!)
-  if (worms.length < 2) {
-    const baseRatePerSec = weather.raining ? 1 / 600 : 1 / 1900;
-    const spawnProb = clamp(baseRatePerSec * dtSec, 0, 0.35);
+  // Natural rare wildlife sightings: ~1 worm every 1.8h in rain, ~5h in dry soil, max 1 at a time
+  if (worms.length < 1) {
+    const baseRatePerSec = weather.raining ? 1 / 6400 : 1 / 18000;
+    const spawnProb = clamp(baseRatePerSec * dtSec, 0, 0.25);
     if (rng() < spawnProb) {
       spawnWorm(state, geology, rng);
     }
   }
 
-  // Advance worms in small spatial sub-steps so they never skip over rocks or roots during fast-forward tests
   const wormSubSteps = clamp(Math.ceil(dtSec / 2.5), 1, 24);
   const wDt = dtSec / wormSubSteps;
-  const segLen = 3.8;
 
   for (let wi = worms.length - 1; wi >= 0; wi--) {
     const worm = worms[wi]!;
+    const segLen = worm.segLenMm ?? 3.8;
+    const maxBites = worm.maxRootsToEat ?? 2;
     let exited = false;
 
     for (let s = 0; s < wormSubSteps; s++) {
       worm.ageSec += wDt;
-      worm.phase += wDt * 3.8;
       if (worm.ageSec > worm.maxLifeSec * 0.72) {
         worm.state = 'exiting';
       } else if (worm.ageSec > 18) {
         worm.state = 'foraging';
       }
+
+      // Natural foraging pauses (earthworm stops to sense soil, gently flexing in place)
+      if ((worm.pauseSec ?? 0) > 0) {
+        worm.pauseSec = Math.max(0, (worm.pauseSec ?? 0) - wDt);
+        worm.phase += wDt * 1.1;
+        continue;
+      } else if (worm.state === 'foraging' && rng() < 0.022 * wDt) {
+        worm.pauseSec = 5 + rng() * 12;
+        continue;
+      }
+
+      worm.phase += wDt * (2.4 + worm.speedMmPerSec * 1.1);
 
       const head = worm.points[0]!;
       let turn = (rng() - 0.5) * 0.55 * Math.sqrt(wDt);
@@ -1052,19 +1124,21 @@ function stepWormsAndDecay(
         }
       }
 
-      // Check for chewing through live mycelial roots (protect immediate inoculation crown < 22mm from origin)
-      const biteRadius = worm.radiusMm + 2.8;
-      for (let ni = 0; ni < nodes.length; ni++) {
-        const n = nodes[ni]!;
-        if (!n.alive || n.parentId < 0 || n.cumulativeLength < 22) continue;
-        if (Math.abs(n.x - head.x) > biteRadius || Math.abs(n.y - head.y) > biteRadius) continue;
-        if (Math.hypot(n.x - head.x, n.y - head.y) <= biteRadius) {
-          const severed = severSubtree(state, n.id);
-          if (severed > 0) {
-            worm.rootsEaten += severed;
-            state.counters.totalRootsSevered += severed;
+      // Check for chewing through live lateral mycelial roots (stops once satiated!)
+      if (worm.rootsEaten < maxBites) {
+        const biteRadius = worm.radiusMm + 2.6;
+        for (let ni = 0; ni < nodes.length; ni++) {
+          const n = nodes[ni]!;
+          if (!n.alive || n.parentId < 0 || n.cumulativeLength < 34) continue;
+          if (Math.abs(n.x - head.x) > biteRadius || Math.abs(n.y - head.y) > biteRadius) continue;
+          if (Math.hypot(n.x - head.x, n.y - head.y) <= biteRadius) {
+            const severed = severSubtree(state, n.id);
+            if (severed > 0) {
+              worm.rootsEaten += 1;
+              state.counters.totalRootsSevered += severed;
+            }
+            break;
           }
-          break;
         }
       }
 

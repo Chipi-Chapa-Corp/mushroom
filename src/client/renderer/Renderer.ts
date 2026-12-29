@@ -516,10 +516,17 @@ export class TerrariumRenderer {
         const pad = worm.radiusMm * 3.4 + 4;
         if (maxY + pad < viewTopMm || minY - pad > viewBotMm) continue;
 
+        const fallbackHue = (((worm.id * 73) % 100) / 50) - 1;
+        const fallbackDark = ((worm.id * 41) % 100) / 100;
         gl.uniform1i(gl.getUniformLocation(this.wormProg, 'uPtCount'), count);
         gl.uniform2fv(gl.getUniformLocation(this.wormProg, 'uPts[0]'), this.wormPtsBuf);
         gl.uniform1f(gl.getUniformLocation(this.wormProg, 'uRadiusMm'), worm.radiusMm);
         gl.uniform1f(gl.getUniformLocation(this.wormProg, 'uPhase'), worm.phase);
+        gl.uniform2f(
+          gl.getUniformLocation(this.wormProg, 'uWormTone'),
+          worm.toneHue ?? fallbackHue,
+          worm.toneDarkness ?? fallbackDark,
+        );
         gl.uniform4f(gl.getUniformLocation(this.wormProg, 'uBoundsMm'), minX - pad, minY - pad, maxX + pad, maxY + pad);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }

@@ -15,6 +15,7 @@ uniform int uPtCount;
 uniform vec2 uPts[16];
 uniform float uRadiusMm;
 uniform float uPhase;
+uniform vec2 uWormTone; // (toneHue [-1..1], toneDarkness [0..1])
 uniform vec4 uBoundsMm; // (minX, minY, maxX, maxY) tight bounding box
 
 const float WORLD_W = 640.0;
@@ -170,15 +171,32 @@ void main() {
   vec3 L1 = normalize(vec3(0.22, -0.68, 0.70));
   vec3 L2 = normalize(vec3(-0.35, -0.35, 0.86));
 
-  // Authentic photorealistic earthworm coloration:
-  // Deep rosy-terracotta/burgundy anterior -> translucent peach-rose posterior -> pale creamy-peach clitellum!
-  vec3 headCol = vec3(0.46, 0.17, 0.15);
-  vec3 midCol = vec3(0.56, 0.25, 0.21);
-  vec3 tailCol = vec3(0.62, 0.34, 0.29);
-  vec3 clitCol = vec3(0.76, 0.54, 0.43);
+  // Authentic species-diverse earthworm palettes driven by (uWormTone.x = hue, uWormTone.y = darkness):
+  // Pale grey-rose subsoil worm (-0.8) <-> classic rosy-terracotta (0.0) <-> deep crimson-copper forest worm (+0.8)
+  float hue = uWormTone.x;
+  float dark = uWormTone.y;
+
+  vec3 paleHead = vec3(0.58, 0.44, 0.42);
+  vec3 classicHead = vec3(0.48, 0.19, 0.16);
+  vec3 crimsonHead = vec3(0.38, 0.11, 0.12);
+
+  vec3 paleTail = vec3(0.68, 0.56, 0.52);
+  vec3 classicTail = vec3(0.64, 0.36, 0.30);
+  vec3 crimsonTail = vec3(0.50, 0.20, 0.18);
+
+  vec3 headCol = hue < 0.0
+    ? mix(classicHead, paleHead, clamp(-hue, 0.0, 1.0))
+    : mix(classicHead, crimsonHead, clamp(hue, 0.0, 1.0));
+  vec3 tailCol = hue < 0.0
+    ? mix(classicTail, paleTail, clamp(-hue, 0.0, 1.0))
+    : mix(classicTail, crimsonTail, clamp(hue, 0.0, 1.0));
+
+  vec3 midCol = mix(headCol, tailCol, 0.46) * vec3(1.04, 0.98, 0.96);
+  vec3 clitCol = mix(vec3(0.80, 0.64, 0.54), vec3(0.66, 0.43, 0.34), dark * 0.65);
 
   vec3 skin = mix(headCol, midCol, smoothstep(0.04, 0.38, bodyT));
   skin = mix(skin, tailCol, smoothstep(0.45, 0.92, bodyT));
+  skin *= mix(1.14, 0.72, dark);
   skin = mix(skin, clitCol, clitellum * 0.72);
 
   // Fine dark inter-segmental annuli grooves (gives unmistakable realistic earthworm texture!)
