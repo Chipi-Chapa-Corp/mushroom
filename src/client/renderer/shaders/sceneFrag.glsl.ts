@@ -80,8 +80,12 @@ float fbm3(vec2 p) {
   return v;
 }
 
-// Organic circular jittered mineral grit / tiny soil grains (ZERO square grid artifacts on 5x macro zoom!)
+// Band-limited circular jittered mineral grit (fades out cleanly before sub-pixel Nyquist aliasing!)
 float grainDots(vec2 p, float density, float minR, float maxR) {
+  vec2 fw = fwidth(p);
+  float pxCell = max(fw.x, fw.y);
+  float vis = 1.0 - smoothstep(minR * 0.65, maxR * 1.45, pxCell);
+  if (vis <= 0.001) return 0.0;
   vec2 cell = floor(p);
   vec2 loc = fract(p) - 0.5;
   vec2 rnd = hash22(cell + 17.3);
@@ -89,7 +93,8 @@ float grainDots(vec2 p, float density, float minR, float maxR) {
   vec2 off = (hash22(cell + 89.1) - 0.5) * 0.55;
   float r = mix(minR, maxR, rnd.y);
   float d = length(loc - off);
-  return 1.0 - smoothstep(r * 0.55, r, d);
+  float aa = max(pxCell * 0.75, r * 0.28);
+  return (1.0 - smoothstep(max(0.0, r - aa), r + aa, d)) * vis;
 }
 
 float sampleSurfaceY(float xMm) {
@@ -292,10 +297,12 @@ vec3 shadeRock(vec2 worldMm, float kindNorm, float rockHash, vec2 rockNorm2d, fl
   float strata = sin(worldMm.y * 0.35 + worldMm.x * 0.08 + grainMed * 3.8) * 0.5 + 0.5;
 
   vec3 col;
+  float rockPxMm = max(uViewSizeMm.x / max(uResolution.x, 1.0), 0.01);
+  float rockSpeckVis = 1.0 - smoothstep(0.18, 0.45, rockPxMm);
   if (kindNorm < 0.17) {
     // Granite: natural Czech grey-taupe crystalline feldspar & dark biotite mica
-    float speckLight = step(0.68, noise(worldMm * 2.6 + rockHash * 19.0));
-    float speckDark = step(0.74, noise(worldMm * 3.1 - rockHash * 41.0));
+    float speckLight = smoothstep(0.64, 0.78, noise(worldMm * 2.6 + rockHash * 19.0)) * rockSpeckVis;
+    float speckDark = smoothstep(0.68, 0.82, noise(worldMm * 3.1 - rockHash * 41.0)) * rockSpeckVis;
     col = mix(vec3(0.24, 0.22, 0.20), vec3(0.38, 0.35, 0.32), grainMed);
     col = mix(col, vec3(0.50, 0.47, 0.42), speckLight * 0.38);
     col = mix(col, vec3(0.10, 0.10, 0.10), speckDark * 0.46);
@@ -364,11 +371,15 @@ vec3 renderSoil(vec2 worldMm, float surfY) {
   ) - 0.5) * vec2(58.0, 44.0);
   vec2 sp = vec2(worldMm.x + warp.x, depth + warp.y);
 
-  // Multi-scale photographic earth micro-grain (with ultra-fine macro quartz grit visible on 2x-5x zoom!)
-  float macroZoomFactor = smoothstep(520.0, 140.0, uViewSizeMm.x);
-  float grainUltra = fbm3(worldMm * 4.2);
-  float grainFine = mix(fbm3(worldMm * 1.35), fbm3(worldMm * 1.35) * 0.62 + grainUltra * 0.38, macroZoomFactor);
-  float grainMed = fbm3(worldMm * 0.45 + 4.3);
+  // Multi-scale photographic earth micro-grain (band-limited to pixel footprint so scroll never shimmers!)
+  float mmPerPx = max(uViewSizeMm.x / max(uResolution.x, 1.0), 0.01);
+  float fineVis = 1.0 - smoothstep(0.14, 0.36, mmPerPx);
+  float ultraVis = 1.0 - smoothstep(0.06, 0.16, mmPerPx);
+  float medVis = 1.0 - smoothstep(0.45, 1.10, mmPerPx);
+  float grainUltra = mix(0.5, fbm3(worldMm * 4.2), ultraVis);
+  float grainFineRaw = mix(0.5, fbm3(worldMm * 1.35), fineVis);
+  float grainFine = mix(grainFineRaw, grainFineRaw * 0.62 + grainUltra * 0.38, ultraVis);
+  float grainMed = mix(0.5, fbm3(worldMm * 0.45 + 4.3), medVis);
   float grainCoarse = fbm3(worldMm * 0.14);
   float clodMottle = fbm(worldMm * 0.042 + vec2(2.7, 9.1));
   float strataWave = fbm(vec2(worldMm.x * 0.018, worldMm.y * 0.052));
@@ -406,7 +417,7 @@ vec3 renderSoil(vec2 worldMm, float surfY) {
   // Rich, authentic Czech forest earth palettes (linear space — deep, rich, photographic!)
   // O-Horizon Humus: velvety espresso forest leaf-mold with tiny decomposing organic fibers
   vec3 humusCol = mix(vec3(0.055, 0.038, 0.026), vec3(0.115, 0.078, 0.048), clodMottle * 0.6 + grainCoarse * 0.4);
-  humusCol = mix(humusCol, vec3(0.22, 0.155, 0.088), smoothstep(0.86, 0.96, noise(worldMm * 1.15)) * 0.40);
+  humusCol = mix(humusCol, vec3(0.22, 0.155, 0.088), smoothstep(0.84, 0.96, noise(worldMm * 1.15)) * 0.36 * fineVis);
   humusCol *= 0.82 + 0.34 * grainMed;
 
   // A-Horizon Topsoil Loam: rich Czech cambisol umber with fine quartz silt & organic crumbs
@@ -415,10 +426,10 @@ vec3 renderSoil(vec2 worldMm, float surfY) {
   loamCol = mix(loamCol, vec3(0.06, 0.042, 0.028), darkHumusSpeck * 0.38);
   loamCol = mix(loamCol, vec3(0.36, 0.29, 0.21), microPebble * 0.42);
 
-  // Golden-Ochre Quartz Sand Lenses: warm realistic mineral sand (NOT chalk white!), sparkling fine grains!
+  // Golden-Ochre Quartz Sand Lenses: warm realistic mineral sand (NOT chalk white!), sparkling fine grains on zoom
   float sandRipple = 0.5 + 0.5 * sin(worldMm.y * 0.26 + worldMm.x * 0.05 + strataWave * 4.5);
   vec3 sandCol = mix(vec3(0.28, 0.21, 0.125), vec3(0.42, 0.325, 0.195), sandRipple * 0.5 + grainMed * 0.5);
-  float sandSparkle = smoothstep(0.82, 0.98, noise(worldMm * 3.4));
+  float sandSparkle = smoothstep(0.82, 0.98, noise(worldMm * 3.4)) * ultraVis;
   sandCol = mix(sandCol, vec3(0.19, 0.135, 0.082), darkHumusSpeck * 0.24);
   sandCol += vec3(0.12, 0.10, 0.07) * sandSparkle;
 
@@ -449,16 +460,17 @@ vec3 renderSoil(vec2 worldMm, float surfY) {
   float fertVis = clamp(fertilizer * 1.15, 0.0, 1.0);
   soilAlbedo = mix(soilAlbedo, vec3(0.048, 0.042, 0.024), fertVis * 0.50 * (0.65 + 0.35 * grainMed));
 
-  // Analytical micro-granular tactile normal (gives real photographic dirt relief without fake lines!)
-  float hSoil = grainCoarse * 0.48 + grainMed * 0.32 + grainFine * 0.20 + microPebble * 0.25;
-  vec3 soilN = normalize(vec3(-dFdx(hSoil) * 3.8, -dFdy(hSoil) * 3.8, 1.0));
+  // Smooth band-limited tactile normal (no 2x2 quad specular fireflies on scroll!)
+  float hSoil = grainCoarse * 0.56 + grainMed * 0.28 + grainFine * 0.16 + microPebble * 0.12 * fineVis;
+  float normalGain = mix(1.8, 3.2, fineVis);
+  vec3 soilN = normalize(vec3(-dFdx(hSoil) * normalGain, -dFdy(hSoil) * normalGain, 1.0));
 
   float surfaceSun = mix(0.42, 1.0, uDaylight) * (1.0 - clamp(uRainIntensity * 0.09, 0.0, 0.24));
   float depthShade = mix(1.0, 0.70, smoothstep(50.0, 1180.0, depth));
   vec3 lightDir = normalize(vec3((uSunSkyPos.x - 0.5) * 0.55, -0.80, 0.64));
   float soilDiff = clamp(dot(soilN, lightDir) * 0.42 + 0.68, 0.38, 1.16);
 
-  // PHYSICALLY-BASED WETNESS OPTICAL MODEL (refractive darkening + richer chroma + wet micro-glint!)
+  // PHYSICALLY-BASED WETNESS OPTICAL MODEL (refractive darkening + richer chroma + smooth damp sheen)
   float effectiveWet = clamp(moisture - rootDepl * 0.14, 0.0, 1.0);
   float wetDark = smoothstep(0.18, 0.90, effectiveWet);
   vec3 wetAlbedo = pow(max(soilAlbedo, vec3(0.001)), vec3(1.0 + wetDark * 0.44)) * mix(1.0, 0.48, wetDark);
@@ -466,9 +478,9 @@ vec3 renderSoil(vec2 worldMm, float surfY) {
 
   vec3 halfDir = normalize(lightDir + vec3(0.0, 0.0, 1.0));
   float wetSheen =
-    pow(max(dot(soilN, halfDir), 0.0), mix(12.0, 44.0, wetDark)) *
+    pow(max(dot(soilN, halfDir), 0.0), mix(10.0, 22.0, wetDark)) *
     smoothstep(0.46, 0.94, effectiveWet) *
-    (0.08 + 0.16 * grainFine);
+    (0.06 + 0.10 * (grainCoarse * 0.6 + grainMed * 0.4));
 
   vec3 soilCol = wetAlbedo * soilDiff + vec3(0.58, 0.68, 0.80) * wetSheen * (0.45 + 0.55 * surfaceSun);
 
